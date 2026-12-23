@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "IM bots + role cards (dsh-im-cosplay)",
+    "description": "Connect Telegram, WhatsApp, Slack, Discord, Matrix, WeChat, Feishu, WeCom, DingTalk, and QQ to DSH, with a per-bot dsh-cosplay role-card picker."
+  }
+}

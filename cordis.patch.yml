@@ -1,0 +1,14 @@
+# @lmk/dsh-im-cosplay bundle patch — 主机组合层（独立整合版）。
+#
+# 同一个包提供两行：
+#   - lmk-dsh-im-cosplay：IM 渠道与会话接入（dsh-im 系，含每机器人角色卡选择器）；
+#   - cosplay-core：并入的 dsh-cosplay 主机行（角色库/全局开关/人格注入/cosplay_* 工具），
+#     行 id 沿用 cosplay-core，profile 里原有的 `- id: cosplay-core` 配置（角色库、
+#     activeRole 等）可直接沿用。
+# 两行同属一个包，因此不再需要单独安装 dsh-cosplay 或 @xmanrui/dsh-im。
+- insert:
+    - id: lmk-dsh-im-cosplay
+      name: '@lmk/dsh-im-cosplay'
+    - id: cosplay-core
+      name: '@lmk/dsh-im-cosplay/cosplay'
+      config: {}

@@ -1,0 +1,152 @@
+{
+  "name": "@lmk/dsh-im-cosplay",
+  "version": "1.0.0",
+  "icon": "./assets/icon-512.png",
+  "description": "把微信、飞书、企微、钉钉、QQ、Telegram、WhatsApp、Slack、Discord、Matrix 等接入 DSH，并内置完整的角色扮演能力（角色库、全局开关、cosplay_* 工具与每机器人默认角色卡）。本插件为独立整合版：IM 渠道与会话接入借鉴 @xmanrui/dsh-im（每机器人默认角色卡选择为本地增补），角色扮演源码借鉴 dsh-cosplay（ZelinW1），无需再单独安装 dsh-cosplay。 Connect WeChat, Feishu, WeCom, DingTalk, QQ, Telegram, WhatsApp, Slack, Discord, Matrix and more to DSH with built-in cosplay role cards (role library, global switch, cosplay_* tools, and per-bot default role cards). Standalone integration borrowing from @xmanrui/dsh-im for IM channels (the per-bot role-card picker is a local addition) and dsh-cosplay for role-play; the separate dsh-cosplay plugin is no longer required.",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "ai-agent",
+    "im",
+    "instant-messaging",
+    "chatbot",
+    "feishu",
+    "lark",
+    "wechat",
+    "wecom",
+    "dingtalk",
+    "qq",
+    "slack",
+    "telegram",
+    "discord",
+    "whatsapp",
+    "imessage",
+    "matrix",
+    "ai-office",
+    "cosplay",
+    "roleplay",
+    "persona",
+    "character-card"
+  ],
+  "author": "lmk（整合自 xmanrui/dsh-im 与 ZelinW1/dsh-cosplay）",
+  "license": "MIT",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "main": "./lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./cosplay": "./lib/cosplay.js",
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "assets",
+    "cordis.patch.yml",
+    "lib",
+    "locale/*.json",
+    "plugin-src",
+    "scripts/telegram-menu-scopes.mjs",
+    "scripts/verify-interface-language.mjs",
+    "scripts/verify-injected-context.mjs",
+    "scripts/verify-lan-management.mjs",
+    "scripts/verify-model-setting.mjs",
+    "scripts/verify-package.mjs",
+    "scripts/verify-session-channel-logos.mjs",
+    "scripts/verify-session-title-prefix.mjs",
+    "src",
+    "PROACTIVE_DELIVERY.md",
+    "PROACTIVE_DELIVERY.en.md",
+    "docs/client-integration.md",
+    "docs/preset-workspaces.md",
+    "LICENSE",
+    "README.md",
+    "README.en.md",
+    "THIRD_PARTY_NOTICES.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-client-ui-workspace"
+      ],
+      "platform": "web"
+    },
+    "compatibility": {
+      "dsh": "0.3.0-rc.4",
+      "dshReleases": {
+        "0.2.0-rc.2": "compatible",
+        "0.2.1-rc.2": "compatible",
+        "0.2.2-rc.5": "compatible",
+        "0.2.3-alpha.3": "compatible",
+        "0.3.0-rc.1": "compatible",
+        "0.3.0-rc.4": "compatible"
+      },
+      "profiles": [
+        "web"
+      ]
+    }
+  },
+  "scripts": {
+    "build": "node plugin-src/client/build.mjs && node plugin-src/host/build.mjs",
+    "build:lite": "node plugin-src/client/build.mjs --channels=feishu && node plugin-src/host/build.mjs --channels=feishu",
+    "test": "node --test test/*.test.mjs",
+    "check": "npm run build && npm test && node scripts/verify-package.mjs",
+    "build:full": "node plugin-src/client/build.mjs --channels=all && node plugin-src/host/build.mjs --channels=all",
+    "prepublishOnly": "npm run build:full && node scripts/verify-package.mjs"
+  },
+  "engines": {
+    "node": ">=22.19",
+    "dsh": "^0.3.0-rc.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.0.1",
+    "@deepseek-ai/dsh-home-paths": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-settings": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-system-prompt": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-tools": "^0.3.0-rc.1",
+    "@deepseek-ai/dsh-typert-protocol": "^0.3.0-rc.1",
+    "@deepseek-ai/schemastery": "^3.18.1"
+  },
+  "dependencies": {
+    "@matrix-org/olm": "3.2.15",
+    "@tencent-connect/qqbot-connector": "1.2.0",
+    "@tencent-connect/qqbot-nodejs": "1.0.4",
+    "@wecom/aibot-node-sdk": "1.0.7",
+    "dingtalk-stream": "2.1.4",
+    "imapflow": "^2.0.5",
+    "mailparser": "^3.9.43",
+    "nodemailer": "^10.1.4",
+    "qrcode": "1.5.4",
+    "undici": "7.30.1"
+  },
+  "devDependencies": {
+    "@deepseek-ai/cordis": "4.0.1",
+    "@larksuiteoapi/node-sdk": "1.73.0",
+    "@whiskeysockets/baileys": "7.0.0-rc14",
+    "esbuild": "0.25.9",
+    "https-proxy-agent": "5.0.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "react-test-renderer": "18.3.1",
+    "semver": "7.8.5"
+  },
+  "directories": {
+    "doc": "docs",
+    "lib": "lib",
+    "test": "test"
+  },
+  "optionalDependencies": {
+    "@tencent-qqmail/agently-cli": "^1.0.18",
+    "sharp": "0.35.5"
+  }
+}

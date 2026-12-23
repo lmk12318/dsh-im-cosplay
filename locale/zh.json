@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "IM 机器人 + 角色卡 (dsh-im-cosplay)",
+    "description": "把微信、飞书、企微、钉钉、QQ、Telegram、WhatsApp、Slack、Discord、Matrix接入DSH，并为每个机器人提供 dsh-cosplay 角色卡（会话默认角色）选择。"
+  }
+}
