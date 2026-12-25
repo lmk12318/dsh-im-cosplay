@@ -44,6 +44,71 @@ export const EMPTY_STATE = { enabled: false, thinkingStyle: 'neutral', activeRol
 /** 思考风格取值：neutral（思考中立，仅回复扮演）| role（思考也角色化）。 */
 export const THINKING_STYLES = ['neutral', 'role']
 
+/** 角色 id 域：必须与 IM 侧 PERSONA_ID（src/channels/shared/persona.mjs）完全一致。 */
+export const PERSONA_ID = /^[A-Za-z0-9_-]{1,128}$/
+
+const TEXT_FIELDS = [
+  'name',
+  'emoji',
+  'description',
+  'personality',
+  'scenario',
+  'first_mes',
+  'mes_example',
+  'system_prompt',
+  'post_history_instructions',
+  'creator_notes',
+  'character_version',
+  'creator',
+  'style',
+  'rules',
+  'behavior',
+]
+const TEXT_LIMITS = { name: 128, emoji: 16 }
+const DEFAULT_TEXT_LIMIT = 50000
+const TAG_LIMIT = 64
+const TAG_LENGTH_LIMIT = 100
+
+/** Normalize tags from an array or a comma separated string; undefined keeps existing value. */
+export function normalizeTags(value) {
+  if (value === undefined) return undefined
+  if (value === null) return []
+  let list
+  if (Array.isArray(value)) list = value
+  else if (typeof value === 'string') list = value.split(/[,，]/)
+  else return []
+  const tags = []
+  const seen = new Set()
+  for (const item of list) {
+    if (typeof item !== 'string') continue
+    const tag = item.trim().slice(0, TAG_LENGTH_LIMIT)
+    if (!tag || seen.has(tag)) continue
+    seen.add(tag)
+    tags.push(tag)
+    if (tags.length >= TAG_LIMIT) break
+  }
+  return tags
+}
+
+/**
+ * Whitelist + type/length sanitize a role card before it is persisted.
+ * Unknown fields are dropped; only string fields (and normalized tags/id) survive.
+ */
+export function sanitizeRoleCard(card) {
+  const out = {}
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return out
+  for (const field of TEXT_FIELDS) {
+    if (typeof card[field] !== 'string') continue
+    const max = TEXT_LIMITS[field] ?? DEFAULT_TEXT_LIMIT
+    const value = card[field].slice(0, max)
+    out[field] = field === 'name' ? value.trim() : value
+  }
+  const tags = normalizeTags(card.tags)
+  if (tags !== undefined) out.tags = tags
+  if (typeof card.id === 'string' && card.id.trim()) out.id = card.id.trim()
+  return out
+}
+
 /** 将任意来源的值规整为角色库状态（防御性过滤）。 */
 export function normalizeState(value) {
   const v = value && typeof value === 'object' ? value : {}
@@ -78,24 +143,36 @@ export function slugify(name) {
     .replace(/^-+|-+$/g, '')
 }
 
-/** 生成唯一角色 id：优先名字 slug，冲突或不可用则加随机后缀。 */
+/** 生成唯一角色 id：优先名字 slug，冲突或不可用则加随机后缀（始终满足 PERSONA_ID）。 */
 export function nextId(state, name) {
-  const base = slugify(name)
-  if (base && !state.roles.some((r) => r.id === base)) return base
+  let base = slugify(name).slice(0, 64)
+  if (!base || !PERSONA_ID.test(base)) base = 'role'
+  if (!state.roles.some((r) => r.id === base)) return base
   const stamp = Date.now().toString(36)
   const rand = Math.floor(Math.random() * 1296).toString(36)
-  return `${base || 'role'}-${stamp}${rand}`
+  const suffix = `-${stamp}${rand}`
+  return `${base.slice(0, 128 - suffix.length)}${suffix}`
 }
 
 /** 创建或更新一个角色（按 id；无 id 时按 name 生成）。不改变当前激活角色。 */
 export function upsertRole(state, card) {
-  const name = typeof card.name === 'string' ? card.name.trim() : ''
+  const clean = sanitizeRoleCard(card)
+  const name = typeof clean.name === 'string' ? clean.name.trim() : ''
   if (!name) throw new Error('角色名不能为空')
-  const id = typeof card.id === 'string' && card.id ? card.id : nextId(state, name)
+  let id
+  if (typeof clean.id === 'string' && clean.id) {
+    if (!PERSONA_ID.test(clean.id)) {
+      throw new Error('角色 id 非法：仅允许字母、数字、下划线、连字符（1–128 字符）')
+    }
+    id = clean.id
+  } else {
+    id = nextId(state, name)
+  }
+  const { id: _id, ...fields } = clean
   const exists = state.roles.some((r) => r.id === id)
   const next = exists
-    ? { ...state, roles: state.roles.map((r) => (r.id === id ? { ...r, ...card, id, name } : r)) }
-    : { ...state, roles: [...state.roles, { ...card, id, name }] }
+    ? { ...state, roles: state.roles.map((r) => (r.id === id ? { ...r, ...fields, id, name } : r)) }
+    : { ...state, roles: [...state.roles, { ...fields, id, name }] }
   return next
 }
 
@@ -118,7 +195,8 @@ export function setActiveRole(state, id) {
 /**
  * 将一张角色卡渲染成 persona 段落文本（v2 渲染顺序）：
  * system_prompt（原样置顶）→ description → personality → style → rules →
- * behavior → scenario → mes_example → post_history_instructions（原样收尾）。
+ * behavior → scenario → first_mes（开场白参考）→ mes_example →
+ * post_history_instructions（追加扮演指令，单独标注，原样收尾）。
  */
 export function renderPersona(role) {
   if (!role) return ''
@@ -130,8 +208,11 @@ export function renderPersona(role) {
   if (role.rules) parts.push(`【守则】${role.rules}`)
   if (role.behavior) parts.push(`【行为】${role.behavior}`)
   if (role.scenario) parts.push(`【场景】${role.scenario}`)
+  if (role.first_mes) parts.push(`【开场白参考】${role.first_mes}`)
   if (role.mes_example) parts.push(`【示例对话】${role.mes_example}`)
-  if (role.post_history_instructions) parts.push(role.post_history_instructions.trim())
+  if (role.post_history_instructions) {
+    parts.push(`【追加扮演指令（对话历史之后）】${role.post_history_instructions.trim()}`)
+  }
   parts.push('始终保持角色设定与口吻，同时继续作为 Agent 助手为用户完成实际工作（编码、读写文件、检索资料等）。')
   return parts.join('\n')
 }
@@ -218,12 +299,14 @@ export function fromV2Card(card, state) {
   for (const field of CARD_TEXT_FIELDS) {
     if (typeof data[field] === 'string') role[field] = data[field]
   }
-  if (Array.isArray(data.tags)) role.tags = data.tags.filter((t) => typeof t === 'string')
+  if (Array.isArray(data.tags)) role.tags = normalizeTags(data.tags)
   for (const field of PLUGIN_FIELDS) {
     if (typeof ext[field] === 'string') role[field] = ext[field]
   }
-  role.id = typeof ext.id === 'string' && ext.id ? ext.id : nextId(state || EMPTY_STATE, name)
-  return role
+  const rawId = typeof ext.id === 'string' ? ext.id.trim() : ''
+  // 统一 id 域：不合法/缺失的扩展 id 自动生成安全 id（与 IM 侧 PERSONA_ID 一致）。
+  role.id = rawId && PERSONA_ID.test(rawId) ? rawId : nextId(state || EMPTY_STATE, name)
+  return sanitizeRoleCard(role)
 }
 
 /** 工具视图用的角色摘要。 */

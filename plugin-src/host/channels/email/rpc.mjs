@@ -1,25 +1,20 @@
 import { createConnectionDiagnostics, diagnosticRpcResult } from '../../../../src/channels/shared/connection-error.mjs';
-import { createTokenBotRpcHandler } from '../shared/rpc.mjs';
+import { TOKEN_BOT_ENDPOINTS, createTokenBotRpcHandler } from '../shared/rpc.mjs';
 import { registerManagementRpc } from '../../../management-rpc.mjs';
 import { resolveRpcAuthority } from '../../rpc-authority.mjs';
 
 export const EMAIL_RPC_CHANNEL = '/email';
 export const EMAIL_ENDPOINTS = Object.freeze({
-  status: 'connection.status',
+  // Keep every shared token-bot endpoint (setPersona / setModel / setAlias / ...)
+  // in sync with the client-side TOKEN_BOT_ENDPOINTS spread.
+  ...TOKEN_BOT_ENDPOINTS,
   // Lets the client hide the mailbox entry point while the channel is closed,
   // instead of offering a form whose submissions the Host would refuse.
   availability: 'channel.availability',
+  // The mailbox binds by address + app password rather than a single token.
+  bindCredentials: 'bot.bind-mailbox',
   bindMailbox: 'bot.bind-mailbox',
   updateMailbox: 'bot.mailbox.update',
-  reconnectBot: 'bot.reconnect',
-  deleteBot: 'bot.delete',
-  setWorkspace: 'bot.workspace.set',
-  setModel: 'bot.model.set',
-  setAgentPreset: 'bot.agent-preset.set',
-  setContextEnhancement: 'bot.context-enhancement.set',
-  setBusyMessageMode: 'bot.message-mode.set',
-  setAccessPolicy: 'bot.access-policy.set',
-  setAlias: 'bot.alias.set',
   // Session binding: read the current bindings, change them, and list the
   // candidate sessions for the picker.
   // QR device flow for transports that authorize out of band (Agent mailbox).
@@ -29,7 +24,7 @@ export const EMAIL_ENDPOINTS = Object.freeze({
   setBinding: 'bot.session-binding.set',
   listSessions: 'bot.session.list',
 });
-export const EMAIL_RPC_ENDPOINTS = Object.freeze(Object.values(EMAIL_ENDPOINTS));
+export const EMAIL_RPC_ENDPOINTS = Object.freeze([...new Set(Object.values(EMAIL_ENDPOINTS))]);
 
 /** The mailbox fields, with the addressing field removed. */
 function stripBotId(payload) {

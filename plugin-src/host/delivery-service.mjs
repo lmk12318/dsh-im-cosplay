@@ -548,6 +548,53 @@ export class DeliveryService {
     return null;
   }
 
+  /** Bot + persona snapshot metadata for a session (sync, memory only). */
+  describePersonaForSessionSync(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId === '') return null;
+    for (const { adapter } of this.#adapters.values()) {
+      if (typeof adapter.describePersonaForSession !== 'function') continue;
+      try {
+        const info = adapter.describePersonaForSession(sessionId);
+        if (info) return info;
+      } catch {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  /** Set a bot's default role card; optionally also update one session snapshot. */
+  async setBotDefaultPersona(botId, personaId, options = {}) {
+    for (const { adapter } of this.#adapters.values()) {
+      if (typeof adapter.setBotDefaultPersona !== 'function') continue;
+      let owns = false;
+      try {
+        owns = typeof adapter.ownsBot === 'function' ? adapter.ownsBot(botId) === true : false;
+      } catch {
+        owns = false;
+      }
+      if (!owns) continue;
+      return adapter.setBotDefaultPersona(botId, personaId, options);
+    }
+    const error = new Error('找不到要修改的机器人。');
+    error.code = 'workspace-bot-not-found';
+    throw error;
+  }
+
+  /** Freeze the current bot default card for every already-bound session. */
+  async migrateSessionPersonas() {
+    let migrated = 0;
+    for (const { adapter } of this.#adapters.values()) {
+      if (typeof adapter.migrateSessionPersonas !== 'function') continue;
+      try {
+        migrated += (await adapter.migrateSessionPersonas()) || 0;
+      } catch {
+        // one channel failing must not block the others
+      }
+    }
+    return migrated;
+  }
+
   /**
    * The Session no channel state owns may still be a DS Bot's current session:
    * its chat was bound to the bot, the bot's `sessionId` rolled over without a

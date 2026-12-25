@@ -32,6 +32,24 @@ import { installSessionTitlePrefix } from './session-title-prefix.mjs';
 import { installUpdateRpc } from './update-rpc.mjs';
 import { installChannelListRpc } from './channel-list-rpc.mjs';
 import { rootScope } from './root-scope.mjs';
+import { validatePersonaId } from '../../src/channels/shared/persona.mjs';
+
+function personaServiceError(code, message, cause) {
+  const error = new Error(message);
+  error.code = code;
+  if (cause !== undefined) error.cause = cause;
+  return error;
+}
+
+function wrapPersonaServiceError(error) {
+  const code = error?.code;
+  const message = error?.message || String(error);
+  if (code === 'persona-invalid' || code === 'persona-unavailable'
+    || code === 'workspace-bot-not-found') {
+    return personaServiceError(code, message, error);
+  }
+  return personaServiceError('persona-update-failed', message, error);
+}
 
 export const name = 'dsh-im-host';
 export const inject = [
@@ -158,10 +176,42 @@ export function createImHostPlugin(internals = {}) {
           // Prompt assembly is synchronous, so a caller that needs the identity
           // before the first step cannot await the async variant.
           describeConversationSync: (sessionId) => deliveryService.describeConversationSync(sessionId),
-          // The per-bot default role card (dsh-cosplay) for the session's bot,
-          // or null to follow the global active role. Synchronous: prompt
-          // assembly cannot await; a miss simply falls back to global.
+          // The per-session role card snapshot (dsh-cosplay) captured when the
+          // session was first bound to its bot, or null to follow the global
+          // active role. Synchronous: prompt assembly cannot await.
           personaForSession: (sessionId) => deliveryService.personaForSessionSync(sessionId),
+          // { botId, hasSnapshot, snapshotPersona, defaultPersona } | null
+          describePersonaForSession: (sessionId) => deliveryService.describePersonaForSessionSync(sessionId),
+          // Explicitly change a bot's default role card; options.updateSessionId
+          // also updates that session's snapshot in the same persisted write.
+          setBotDefaultPersona: async (botId, personaId, options = {}) => {
+            let normalized;
+            try {
+              normalized = personaId === null || personaId === undefined || personaId === ''
+                ? null
+                : validatePersonaId(personaId);
+            } catch (error) {
+              throw wrapPersonaServiceError(personaServiceError('persona-invalid', '角色卡 id 非法。', error));
+            }
+            if (normalized !== null) {
+              let roles = null;
+              try {
+                const cosplay = typeof ctx?.get === 'function' ? ctx.get('cosplay') : ctx?.cosplay;
+                const state = cosplay?.getState?.();
+                roles = Array.isArray(state?.roles) ? state.roles : null;
+              } catch {
+                roles = null;
+              }
+              if (!roles || !roles.some((role) => role && role.id === normalized)) {
+                throw personaServiceError('persona-unavailable', `角色不存在或不可用：${normalized}`);
+              }
+            }
+            try {
+              return await deliveryService.setBotDefaultPersona(botId, normalized, options);
+            } catch (error) {
+              throw wrapPersonaServiceError(error);
+            }
+          },
           describeBot: (botId) => deliveryService.describeBot(botId),
           sendChecked: (botId, targetId, text, options) => deliveryService.sendChecked(botId, targetId, text, options),
           send: (botId, targetId, text, options) => (
@@ -275,6 +325,14 @@ export function createImHostPlugin(internals = {}) {
     }));
     if (failures.length === channels.length) {
       throw new AggregateError(failures, 'dsh-im failed to activate every channel');
+    }
+    // Freeze the current bot default role card for sessions that already exist,
+    // so a later bot-card change never alters old conversations.
+    try {
+      const migrated = await deliveryService.migrateSessionPersonas?.();
+      if (migrated) logger.info?.(`[dsh-im] migrated ${migrated} session persona snapshots`);
+    } catch (error) {
+      logger.warn?.('[dsh-im] failed to migrate session persona snapshots; continuing', error);
     }
     if (typeof ctx?.on === 'function') {
       try {

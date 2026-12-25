@@ -722,8 +722,13 @@ function applyIm(ctx) {
 
 // 独立整合版：同一个客户端模块同时挂载 IM 设置页与并入的 cosplay 设置页。
 // cosplay 侧要求由 apply 自身 await 并返回 disposer；IM 侧全部走 ctx.effect，
-// 随本 fiber 一起释放。
+// 随本 fiber 一起释放。cosplay 挂载失败不得拖垮已注册的 IM 设置页。
 export async function apply(ctx) {
   applyIm(ctx);
-  return cosplayClient.apply(ctx);
+  try {
+    return await cosplayClient.apply(ctx);
+  } catch (error) {
+    console.error('[dsh-im-cosplay] cosplay 设置页挂载失败，IM 设置页继续可用:', error);
+    return () => {};
+  }
 }

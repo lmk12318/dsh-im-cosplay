@@ -1,7 +1,7 @@
 /**
  * dsh-cosplay 主机侧核心（源码并入 @lmk/dsh-im-cosplay，组合行 id: cosplay-core）。
  *
- * 形态：全局开关（Round 3 决策），状态源为 DSH 0.2.x 的 Config/表单模型。
+ * 形态：全局开关（Round 3 决策），状态源为 DSH 0.3.x 的 Config/表单模型。
  *   - 角色库与开关存放于本行 Config（profile 的 Cordis patch 中 `- id: cosplay-core`
  *     的 config 段），字段全部 volatile：写入只改运行时引用、不触发插件重载；
  *   - 读取统一走 Config 引用（schemastery 的 `.get()`；桩测试下退化为普通值），
@@ -17,7 +17,7 @@
  * 本行是纯主机平面：不依赖任何 preset。全局生效范围含所有会话与子代理
  * （Round 3 已与用户确认）。
  *
- * 兼容性（0.1.x → 0.2.x）：
+ * 兼容性说明（历史沿革，当前目标运行时 DSH 0.3.0-rc.4）：
  *   - 0.2.0 移除 `@deepseek-ai/dsh-settings` 的 `settingsNamespace` 与
  *     `ctx.settings.register/get/replace`；状态改由本行 Config +
  *     `ctx.settings.update(ENTRY_ID, patch)` 承载（旧 settings.yaml 由运行时
@@ -172,30 +172,30 @@ function markRemoteMethod(proto, methodName) {
 
 /** 设置页可用的角色库读写服务（Remote 命名空间 `cosplay`）。 */
 class CosplayRuntime extends TypertRemoteService {
-  constructor(ctx, read, write) {
+  constructor(ctx, read, mutate) {
     super(ctx, 'cosplay')
     this._read = read
-    this._write = write
+    this._mutate = mutate
   }
   getState() {
     return this._read()
   }
-  async upsertRole(card) {
-    return this._write(upsertRole(this._read(), card))
+  upsertRole(card) {
+    return this._mutate((state) => upsertRole(state, card))
   }
-  async removeRole(id) {
-    return this._write(removeRole(this._read(), id))
+  removeRole(id) {
+    return this._mutate((state) => removeRole(state, id))
   }
-  async setActiveRole(id) {
+  setActiveRole(id) {
     // id 为 null 表示退出扮演（写入层序列化为空串）
-    return this._write(setActiveRole(this._read(), id))
+    return this._mutate((state) => setActiveRole(state, id))
   }
-  async setEnabled(enabled) {
-    return this._write({ ...this._read(), enabled: enabled === true })
+  setEnabled(enabled) {
+    return this._mutate((state) => ({ ...state, enabled: enabled === true }))
   }
-  async setThinkingStyle(style) {
+  setThinkingStyle(style) {
     const next = style === 'role' ? 'role' : 'neutral'
-    return this._write({ ...this._read(), thinkingStyle: next })
+    return this._mutate((state) => ({ ...state, thinkingStyle: next }))
   }
 }
 for (const method of ['getState', 'upsertRole', 'removeRole', 'setActiveRole', 'setEnabled', 'setThinkingStyle']) {
@@ -316,20 +316,74 @@ export function apply(ctx, config) {
     roles: readField(readState().roles),
   })
 
-  const write = async (next) => {
-    // 序列化：activeRole 的 null 语义 → 空串（schema 无 null 类型）
-    const patch = {
-      enabled: next.enabled === true,
-      thinkingStyle: next.thinkingStyle === 'role' ? 'role' : 'neutral',
-      activeRole: next.activeRole ?? '',
-      roles: next.roles,
+  // 共享串行写队列：Remote 设置页与全部 cosplay_* 写工具都经它读写，
+  // 避免并发“读-改-写”互相覆盖（后写覆盖先写）。每次写入返回与落盘一致的
+  // normalizeState(next)，不依赖 volatile 引用的异步可见性。
+  let writeQueue = Promise.resolve()
+  const mutate = (fn) => {
+    const job = writeQueue.then(async () => {
+      const current = read()
+      const next = normalizeState(fn(current))
+      // 序列化：activeRole 的 null 语义 → 空串（schema 无 null 类型）
+      const patch = {
+        enabled: next.enabled === true,
+        thinkingStyle: next.thinkingStyle === 'role' ? 'role' : 'neutral',
+        activeRole: next.activeRole ?? '',
+        roles: next.roles,
+      }
+      await writeConfig(ctx, patch)
+      return next
+    })
+    writeQueue = job.then(() => undefined, () => undefined)
+    return job
+  }
+
+  const sessionIdOf = (exec) => {
+    const id = exec?.agent?.id ?? exec?.agent?.session?.id
+    return typeof id === 'string' && id ? id : null
+  }
+  const dshImService = () => (typeof ctx.get === 'function' ? ctx.get('dshIm') : null)
+  const describeSessionPersona = (exec) => {
+    const sessionId = sessionIdOf(exec)
+    const dshIm = dshImService()
+    if (!sessionId || typeof dshIm?.describePersonaForSession !== 'function') return null
+    try {
+      const info = dshIm.describePersonaForSession(sessionId)
+      if (!info || !info.botId) return null
+      return { sessionId, info }
+    } catch {
+      return null
     }
-    await writeConfig(ctx, patch)
-    return read()
+  }
+  const effectiveSessionRoleId = (info) => {
+    if (!info) return null
+    if (info.hasSnapshot) return info.snapshotPersona ?? null
+    return info.defaultPersona ?? null
+  }
+  const describeEffectiveRole = (info, state) => {
+    const pid = effectiveSessionRoleId(info)
+    if (pid) {
+      const role = findRole(state, pid)
+      return role ? `角色「${role.name}」` : `角色「${pid}」（已不在角色库中）`
+    }
+    const globalRole = state.activeRole ? findRole(state, state.activeRole) : null
+    return globalRole ? `全局激活角色「${globalRole.name}」` : '默认身份（未选择角色）'
+  }
+  const formatPersonaError = (err) => {
+    const code = err?.code
+    const message = err?.message ?? String(err)
+    const prefix = code === 'persona-unavailable'
+      ? '角色不存在或不可用'
+      : code === 'persona-invalid'
+        ? '角色 id 非法'
+        : code === 'workspace-bot-not-found'
+          ? '找不到要修改的机器人'
+          : '修改机器人默认角色卡失败'
+    return `${prefix}：${message}`
   }
 
   // ── typert Remote（设置页数据通道；同时注册 `cosplay` 服务） ───────────────
-  new CosplayRuntime(ctx, read, write)
+  new CosplayRuntime(ctx, read, mutate)
   ctx.effect(() => {
     const dispose = ctx.typert.register(TYPERT_MANIFEST)
     return () => {
@@ -344,12 +398,13 @@ export function apply(ctx, config) {
   })
 
   // ── 人格注入（全局，随变量每次组装求值；含思维链指令，见 store.js） ──────
-  // 会话级覆盖：dsh-im 为每个机器人保存默认角色卡，会话创建时写入 session
-  // 组装上下文；此处经 dshIm.personaForSession 同步反查，命中则用该角色渲染，
-  // 否则回退全局激活角色。dsh-im 缺失/未命中均静默回退。
+  // 会话级覆盖：dsh-im 为每个机器人保存默认角色卡，并在会话首次绑定时把
+  // 当时的默认卡固化为该会话的角色快照（sessionPersonas）；此处经
+  // dshIm.personaForSession 同步读取**会话快照**（不是 bot 当前实时默认卡），
+  // 命中具体角色则用该角色渲染，否则回退全局激活角色。dsh-im 缺失/未命中均静默回退。
   ctx.systemPrompt.variable('cosplay_active', (context) => {
     try {
-      const sessionId = context?.agent?.id
+      const sessionId = context?.agent?.id ?? context?.agent?.session?.id
       const dshIm = sessionId && typeof ctx.get === 'function' ? ctx.get('dshIm') : null
       const override = dshIm?.personaForSession?.(sessionId) ?? null
       if (override) return renderActivePersona(read(), override)
@@ -379,59 +434,129 @@ export function apply(ctx, config) {
   ctx.tools.register(defineTool({
     name: 'cosplay_show',
     description:
-      '查看当前激活角色的角色卡，或按 id 查看指定角色的角色卡。用于确认角色设定、语气与行为守则（Cosplay 开关关闭时也可预览）。',
+      '查看当前激活角色的角色卡，或按 id 查看指定角色的角色卡。用于确认角色设定、语气与行为守则（Cosplay 开关关闭时也可预览）。未传 id 时优先展示当前会话的角色快照，否则展示全局激活角色。',
     parameters: {
-      id: { type: 'string', description: '角色 id；省略时返回当前激活角色。' },
+      id: { type: 'string', description: '角色 id；省略时返回当前会话生效的角色。' },
     },
     output: textOutput,
-    async execute(args) {
+    async execute(args, exec) {
       const state = read()
-      const role = args.id ? findRole(state, args.id) : findRole(state, state.activeRole)
-      if (!role) return args.id ? `未找到角色: ${args.id}` : '当前未激活任何角色。'
-      return renderPersona(role)
+      if (args.id) {
+        const role = findRole(state, args.id)
+        return role ? renderPersona(role) : `未找到角色: ${args.id}`
+      }
+      const described = describeSessionPersona(exec)
+      const info = described?.info
+      let role = null
+      let source = ''
+      if (info) {
+        if (info.hasSnapshot) {
+          if (info.snapshotPersona) {
+            role = findRole(state, info.snapshotPersona) ?? null
+            source = '当前会话角色（来自机器人角色卡快照）'
+          }
+        } else if (info.defaultPersona) {
+          role = findRole(state, info.defaultPersona) ?? null
+          source = '当前会话角色（机器人默认角色卡）'
+        }
+      }
+      if (!role) {
+        role = state.activeRole ? findRole(state, state.activeRole) : null
+        source = '全局激活角色'
+      }
+      if (!role) return '当前未激活任何角色。'
+      return source === '全局激活角色' ? renderPersona(role) : `（${source}）\n${renderPersona(role)}`
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'cosplay_list',
-    description: '列出角色库中全部角色及其激活状态（角色库管理，开关关闭时也可用）。',
+    description: '列出角色库中全部角色及其激活状态（角色库管理，开关关闭时也可用）。★ 表示全局激活角色，◆ 表示当前会话的机器人角色卡快照角色。',
     parameters: {},
     output: textOutput,
-    async execute() {
+    async execute(args, exec) {
       const state = read()
       const head = state.enabled ? 'Cosplay 模式：开启' : 'Cosplay 模式：关闭'
       if (state.roles.length === 0) return `${head}\n角色库为空。`
+      const described = describeSessionPersona(exec)
+      const info = described?.info
+      const sessionRoleId = info ? effectiveSessionRoleId(info) : null
       const lines = state.roles.map((r) => {
-        const mark = r.id === state.activeRole ? '★ 激活' : '   '
-        return `${mark} ${r.emoji ?? ''} ${r.name} (${r.id})`
+        const marks = []
+        if (r.id === state.activeRole) marks.push('★ 全局激活')
+        if (sessionRoleId && r.id === sessionRoleId) marks.push('◆ 当前会话快照角色')
+        return `${marks.length ? marks.join(' ') : '   '} ${r.emoji ?? ''} ${r.name} (${r.id})`
       })
+      if (sessionRoleId && !state.roles.some((r) => r.id === sessionRoleId)) {
+        lines.push(`（当前会话快照角色「${sessionRoleId}」已不在角色库中）`)
+      }
       return [head, ...lines].join('\n')
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'cosplay_switch',
-    description: '切换当前扮演的角色（按角色 id）；id 传 null 可退出扮演、恢复默认身份。Cosplay 开关未开启时不可用。',
+    description:
+      '切换角色：默认（target="global"）改全局激活角色；target="bot" 改当前会话所属 IM 机器人的默认角色卡（按快照规则只影响之后新建的会话，除非 includeCurrentSession=true）。id 省略、传空字符串或 "null" 表示退出对应范围的角色设定。Cosplay 开关未开启时不可用。',
     parameters: {
-      id: { type: 'string', required: true, description: '目标角色 id；传字符串 "null" 表示退出扮演。' },
+      id: { type: 'string', description: '目标角色 id；省略、传空字符串或 "null" 均表示退出对应范围的角色设定。' },
+      target: { type: 'string', description: '作用范围：global（默认，改全局激活角色）| bot（改当前会话所属机器人的默认角色卡）。' },
+      includeCurrentSession: { type: 'boolean', description: '仅在 target="bot" 时可选：是否同时更新当前会话的角色快照使本会话立即切换；默认 false（遵循只影响新会话的快照语义）。' },
     },
     output: textOutput,
-    async execute(args) {
+    async execute(args, exec) {
       const state = read()
       if (!state.enabled) {
         return 'Cosplay 模式未开启。请先在设置页「角色扮演」中打开开关（或安装后由用户主动开启），再切换角色。'
       }
-      const id = args.id === 'null' ? null : args.id
-      const next = setActiveRole(state, id)
-      await write(next)
-      return id === null ? '已退出扮演，恢复默认身份。' : `已切换到角色「${findRole(next, id).name}」。`
+      const rawId = args?.id
+      const id = rawId == null || rawId === '' || rawId === 'null' ? null : String(rawId)
+      const target = args?.target === 'bot' ? 'bot' : 'global'
+      if (id !== null && !findRole(state, id)) return `未找到角色: ${id}`
+      if (target === 'bot') {
+        const described = describeSessionPersona(exec)
+        const dshIm = dshImService()
+        if (!described?.info?.botId || typeof dshIm?.setBotDefaultPersona !== 'function') {
+          return '当前会话不是可识别的 IM 机器人会话，无法修改 bot 默认角色卡。'
+        }
+        const { sessionId, info } = described
+        const includeCurrentSession = args?.includeCurrentSession === true
+        try {
+          await dshIm.setBotDefaultPersona(
+            info.botId,
+            id,
+            includeCurrentSession ? { updateSessionId: sessionId } : {},
+          )
+          const newRole = id === null ? null : findRole(state, id)
+          const newLabel = id === null ? '「跟随全局激活角色」' : `角色「${newRole?.name ?? id}」`
+          const beforeLabel = describeEffectiveRole(info, state)
+          if (includeCurrentSession) {
+            return `已更新机器人（${info.botId}）的默认角色卡为${newLabel}，并将当前会话角色快照更新为${newLabel}（本会话立即生效）。`
+          }
+          return `已更新机器人（${info.botId}）的默认角色卡为${newLabel}。按快照规则，这只会影响该机器人之后新建的会话；当前会话仍使用${beforeLabel}。如需让当前会话也立即切换，请重新调用并传 includeCurrentSession: true。`
+        } catch (err) {
+          return formatPersonaError(err)
+        }
+      }
+      const next = await mutate((current) => setActiveRole(current, id))
+      if (id === null) return '已退出扮演，恢复默认身份。'
+      const role = findRole(next, id)
+      let note = ''
+      const described = describeSessionPersona(exec)
+      const info = described?.info
+      if (info?.hasSnapshot && info.snapshotPersona) {
+        const snapRole = findRole(state, info.snapshotPersona)
+        const snapLabel = snapRole ? `角色「${snapRole.name}」` : `角色「${info.snapshotPersona}」`
+        note = `但当前会话使用机器人角色卡快照${snapLabel}，本次全局切换不会改变本会话人格；如需改本会话或机器人默认卡，可用 target: "bot"。`
+      }
+      return `已切换到角色「${role?.name ?? id}」。${note ? `\n${note}` : ''}`
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'cosplay_upsert',
     description:
-      '创建或更新一个角色（角色库管理，开关关闭时也可用）。未提供 id 时创建新角色（按 name 生成 id）；提供 id 时更新既有角色。字段兼容酒馆（SillyTavern）v2 角色卡。支持用户随时自定义任何角色。',
+      '创建或更新一个角色（角色库管理，开关关闭时也可用）。未提供 id 时创建新角色（按 name 生成安全 id）；提供 id 时更新既有角色（id 仅允许字母、数字、下划线、连字符）。字段兼容酒馆（SillyTavern）v2 角色卡，支持 post_history_instructions、tags、creator、character_version、creator_notes 等。支持用户随时自定义任何角色。',
     parameters: {
       id: { type: 'string', description: '既有角色 id；省略表示新建。' },
       name: { type: 'string', required: true, description: '角色显示名。' },
@@ -443,19 +568,35 @@ export function apply(ctx, config) {
       rules: { type: 'string', description: '行为守则（该做什么 / 不做什么）。' },
       behavior: { type: 'string', description: '行为模式 / 私密互动。' },
       scenario: { type: 'string', description: '场景 / 世界观 / 关系设定。' },
-      first_mes: { type: 'string', description: '开场白。' },
+      first_mes: { type: 'string', description: '开场白（会作为【开场白参考】注入 persona）。' },
       mes_example: { type: 'string', description: '示例对话（few-shot）。' },
+      post_history_instructions: { type: 'string', description: '追加扮演指令（标注为对话历史之后生效）。' },
+      tags: {
+        oneOf: [
+          { type: 'array', items: { type: 'string' } },
+          { type: 'string' },
+        ],
+        description: '标签：数组，或用逗号分隔的字符串。',
+      },
+      creator: { type: 'string', description: '角色卡作者。' },
+      character_version: { type: 'string', description: '角色卡版本。' },
+      creator_notes: { type: 'string', description: '备注（不注入人格）。' },
     },
     output: textOutput,
     async execute(args) {
-      const state = read()
-      // id 必须先算并传入：upsertRole 只在未提供 id 时生成，且生成带随机后缀；
-      // 事后重算（如按 name）会得到不同 id，导致 findRole 落空、响应报错。
-      const id = args.id || nextId(state, args.name)
-      const next = upsertRole(state, { ...args, id })
-      await write(next)
-      const role = findRole(next, id)
-      return `已保存角色「${role.name}」(${role.id})。`
+      let savedId = null
+      try {
+        const next = await mutate((current) => {
+          const card = { ...args }
+          savedId = typeof card.id === 'string' && card.id ? card.id : nextId(current, card.name)
+          card.id = savedId
+          return upsertRole(current, card)
+        })
+        const role = savedId ? findRole(next, savedId) : null
+        return role ? `已保存角色「${role.name}」(${role.id})。` : '已保存角色。'
+      } catch (err) {
+        return `保存角色失败：${err?.message ?? err}`
+      }
     },
   }))
 
@@ -469,7 +610,7 @@ export function apply(ctx, config) {
     async execute(args) {
       const state = read()
       if (!findRole(state, args.id)) return `未找到角色: ${args.id}`
-      await write(removeRole(state, args.id))
+      await mutate((current) => removeRole(current, args.id))
       return `已删除角色 ${args.id}。`
     },
   }))

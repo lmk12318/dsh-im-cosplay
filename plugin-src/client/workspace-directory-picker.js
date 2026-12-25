@@ -162,7 +162,6 @@ export function WorkspaceDirectoryPicker({
   const crumbs = listing ? displayCrumbs(listing) : [];
   const presentedError = saveError ?? error;
   const pathReady = listing !== null && pathDraft === listing.path;
-
   const content = h('div', {
     className: 'dim-directoryPickerBackdrop',
     onMouseDown: (event) => {
@@ -192,8 +191,7 @@ export function WorkspaceDirectoryPicker({
               onClick: () => void loadDirectory(crumb.path),
             }, crumb.path === listing.home
               ? h('span', null, '主目录')
-              : (crumb.name || crumb.path)))),
-        )
+              : (crumb.name || crumb.path)))))
       : h('p', null, '正在准备目录选择器…'),
     h('form', {
       className: 'dim-directoryPathForm',
@@ -257,24 +255,26 @@ export function WorkspaceDirectoryPicker({
         type: 'button', onClick: () => setRetryKey((value) => value + 1),
       }, '重试') : null) : null),
   h('footer', { className: 'dim-directoryPickerFooter' },
-    h('button', {
-      type: 'button',
-      className: 'dim-directoryHidden',
-      'aria-pressed': showHidden,
-      onClick: () => setShowHidden((value) => !value),
-      disabled: busy || !listing,
-    },
-      h('span', { className: 'dim-directoryHiddenBox', 'aria-hidden': 'true' }),
-      h('span', null, '显示隐藏文件夹')),
-    h('p', { id: noticeId, className: 'dim-directoryPickerNotice' }, '切换后会清除这个机器人的旧会话映射。'),
-    h('div', { className: 'dim-directoryPickerActions' },
-      h('button', { type: 'button', onClick: onCancel, disabled: busy }, '取消'),
+    h('div', { className: 'dim-directoryPickerFooterMain' },
       h('button', {
         type: 'button',
-        className: 'dim-directoryPickerPrimary',
-        disabled: busy || loading || !pathReady,
-        onClick: () => listing && void onPicked(listing.path),
-      }, busy ? '切换中…' : '选择此目录')))));
+        className: 'dim-directoryHidden',
+        'aria-pressed': showHidden,
+        onClick: () => setShowHidden((value) => !value),
+        disabled: busy || !listing,
+      },
+        h('span', { className: 'dim-directoryHiddenBox', 'aria-hidden': 'true' }),
+        h('span', null, '显示隐藏文件夹')),
+      h('p', { id: noticeId, className: 'dim-directoryPickerNotice' },
+        '切换后会清除这个机器人的旧会话映射。'),
+      h('div', { className: 'dim-directoryPickerActions' },
+        h('button', { type: 'button', onClick: onCancel, disabled: busy }, '取消'),
+        h('button', {
+          type: 'button',
+          className: 'dim-directoryPickerPrimary',
+          disabled: busy || loading || !pathReady,
+          onClick: () => listing && void onPicked(listing.path),
+        }, busy ? '切换中…' : '选择此目录'))))));
 
   return typeof document === 'undefined' ? content : createPortal(content, document.body);
 }

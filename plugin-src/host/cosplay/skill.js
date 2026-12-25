@@ -26,8 +26,11 @@ export const CARD_AUTHORING_SKILL_CONTENT = `# 角色卡创作规范（dsh-cospl
 - rules：行为守则（该做什么 / 不做什么）
 - behavior：行为模式 / 私密互动
 - scenario：场景 / 世界观 / 关系设定
-- first_mes：开场白（一句话）
+- first_mes：开场白（会作为【开场白参考】注入 persona，帮助把握首轮语气）
 - mes_example：示例对话（2–3 轮，展示口吻）
+- post_history_instructions：追加扮演指令（标注为「对话历史之后」注入的补充指令）
+- tags：标签（数组或逗号分隔字符串，供分类检索）
+- creator / character_version：角色卡作者与版本（可选）
 - creator_notes：备注（注明设定来源；不注入人格）
 
 ## 流程
@@ -41,7 +44,8 @@ export const CARD_AUTHORING_SKILL_CONTENT = `# 角色卡创作规范（dsh-cospl
 6. **汇报**：一句话总结生成结果（名称 / id / 字段要点），提示用户可在设置页「角色扮演」继续编辑或「设为当前」；如用户想立即扮演，可用 cosplay_switch 切换。
 
 ## 注意
-- 用户后续说"再改一下 / 加点…"：用 cosplay_upsert 传同一 id 更新，不要新建。
+- 用户后续说"再改一下 / 加点…"：用 cosplay_upsert 传同一 id 更新，不要新建；id 仅允许字母、数字、下划线、连字符（1–128 字符）。
+- 角色 id 会同时用于设置页的机器人角色卡下拉；若用户给的角色卡扩展 id 不合法，工具/导入会自动生成安全 id 并在返回文本里给出。
 - 不确定的设定宁可留空或写进 creator_notes，不要编造细节。
 - **严禁直接编辑任何配置文件**（包括 $DSH_HOME/settings.yaml、profile 目录等）——角色库只能通过 cosplay_upsert / cosplay_remove 工具读写；也不要复制或重写角色库的完整段落。
 - cosplay_upsert 返回的文本即写入结果（含角色 id）；若工具报错，**把错误原样报告给用户**，不要自行手改配置文件"补救"。

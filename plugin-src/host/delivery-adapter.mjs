@@ -467,18 +467,100 @@ export function createDeliveryAdapter({
 
     /**
      * The per-bot default role card (dsh-cosplay) for the bot that owns `sessionId`,
-     * answered from memory only. `null` means "follow the global active role" —
-     * the caller (dsh-cosplay's prompt variable) falls back to its own state.
+     * answered from memory only. The session's snapshot (captured when the session
+     * was first bound to the bot) wins over the bot's current default card:
+     *   - snapshot is a concrete role id → that role;
+     *   - snapshot is null → follow the global active role (returns null);
+     *   - no snapshot yet (legacy/unmigrated) → fall back to the bot default.
      */
     personaForSessionSync(sessionId) {
       if (typeof stateForSync !== 'function') return null;
       const found = findBySessionSync(workspaces, stateForSync, sessionId, channel);
       if (found === null) return null;
       try {
+        const record = typeof workspaces.sessionPersonaRecord === 'function'
+          ? workspaces.sessionPersonaRecord(sessionId)
+          : { found: false };
+        if (record.found) return record.persona ?? null;
         return workspaces.personaFor(found.botId) ?? null;
       } catch {
         return null;
       }
+    },
+
+    /**
+     * Describe the persona snapshot for the bot that owns `sessionId` (sync, memory
+     * only). Returns { botId, hasSnapshot, snapshotPersona, defaultPersona } or null.
+     */
+    describePersonaForSession(sessionId) {
+      if (typeof stateForSync !== 'function') return null;
+      const found = findBySessionSync(workspaces, stateForSync, sessionId, channel);
+      if (found === null) return null;
+      try {
+        const record = typeof workspaces.sessionPersonaRecord === 'function'
+          ? workspaces.sessionPersonaRecord(sessionId)
+          : { found: false };
+        return {
+          botId: found.botId,
+          hasSnapshot: record.found === true,
+          snapshotPersona: record.found ? (record.persona ?? null) : null,
+          defaultPersona: workspaces.personaFor(found.botId) ?? null,
+        };
+      } catch {
+        return null;
+      }
+    },
+
+    /**
+     * Set the bot's default role card (dsh-cosplay). Optionally also update the
+     * current session's snapshot in the same persisted write.
+     */
+    async setBotDefaultPersona(botId, personaId, { updateSessionId } = {}) {
+      if (!workspaces.has(botId)) {
+        const error = new Error('找不到要修改的机器人。');
+        error.code = 'workspace-bot-not-found';
+        throw error;
+      }
+      const options = { incarnation: workspaces.incarnationFor(botId) };
+      if (typeof updateSessionId === 'string' && updateSessionId) options.updateSessionId = updateSessionId;
+      await workspaces.setPersona(botId, personaId, options);
+      return {
+        botId,
+        persona: workspaces.personaFor(botId) ?? null,
+        ...(options.updateSessionId
+          ? { sessionPersona: workspaces.sessionPersonaFor(options.updateSessionId) ?? null }
+          : {}),
+      };
+    },
+
+    /**
+     * One-time startup migration: freeze the current bot default card for every
+     * already-bound session id, so upgrading does not let a later bot-card change
+     * alter old conversations that have not spoken yet.
+     */
+    async migrateSessionPersonas() {
+      let migrated = 0;
+      for (const botId of botIdsOfChannel(workspaces)) {
+        let state;
+        try {
+          state = await stateFor(botId);
+        } catch {
+          continue;
+        }
+        const sessions = stateSessions(state);
+        if (!sessions) continue;
+        const sessionIds = new Set(
+          Object.values(sessions).filter((value) => typeof value === 'string' && value),
+        );
+        for (const sessionId of sessionIds) {
+          try {
+            if (await workspaces.ensureSessionPersona(botId, sessionId)) migrated += 1;
+          } catch {
+            // one bad session must not abort the migration
+          }
+        }
+      }
+      return migrated;
     },
     async listTargets(botId) {
       const targets = workspaces.listDeliveryTargets(botId);
@@ -523,6 +605,11 @@ export function createDeliveryAdapter({
         const bot = await dsBot.resolve(dsBotId);
         const previousSession = state.sessionFor(conversationKey);
         await state.setSession(conversationKey, bot.sessionId);
+        try {
+          await workspaces.ensureSessionPersona(botId, bot.sessionId);
+        } catch {
+          // Snapshot failure must not block DS Bot binding; legacy fallback applies.
+        }
         try {
           return await workspaces.setDsBotBinding(botId, conversationKey, dsBotId);
         } catch (error) {

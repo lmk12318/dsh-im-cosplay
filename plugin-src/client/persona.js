@@ -90,7 +90,7 @@ export function PersonaEditor({ persona = '', disabled = false, onSave }) {
             id: helpId,
             className: 'dim-presetTooltip',
             role: 'tooltip',
-          }, '选择该机器人默认使用的角色卡（来自 dsh-cosplay 角色库）；跟随全局时使用 dsh-cosplay 当前激活角色。只影响新建会话；若当前聊天已有会话，先发送 /new，再发送普通消息生效。'))),
+          }, '选择该机器人默认使用的角色卡（来自 dsh-cosplay 角色库）；跟随全局时使用 dsh-cosplay 当前激活角色。修改后只对该机器人之后新建立的会话生效；已有会话保持其创建时的角色卡快照（若原快照为“跟随全局”，则仍随全局激活角色变化）。'))),
       saving ? h('span', { className: 'dim-presetStatus' }, '保存中…') : null),
     React.createElement('select', {
       className: 'dim-presetSelect',
