@@ -61,6 +61,17 @@ const SESSION_SYNC_DOCUMENT_VERSION = 3;
 const DS_BOT_DOCUMENT_VERSION = 4;
 export const CURRENT_DOCUMENT_VERSION = 5;
 const EMPTY_DOCUMENT = Object.freeze({ version: 1, workspaces: Object.freeze({}) });
+const SESSION_PERSONA_LIMIT = 2000;
+const RESERVED_SESSION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/** Session ids are opaque harness ids; keep the persisted key bounded and JSON-safe. */
+function isValidSessionPersonaKey(value) {
+  return typeof value === 'string'
+    && value.length > 0
+    && value.length <= 256
+    && !RESERVED_SESSION_KEYS.has(value)
+    && !/[\u0000-\u001f\u007f]/u.test(value);
+}
 
 function invalidWorkspaceConfig(field, issue) {
   throw configValidationError('dsh-im workspace config is invalid', field, issue);
@@ -380,6 +391,29 @@ function normalizeDocument(value) {
     }
   }
   const contextEnhancement = Object.create(null);
+  // Session persona snapshots: sessionId → personaId | null (null = follow the
+  // global active role). Captured when a session is first bound to a bot.
+  const sessionPersonas = Object.create(null);
+  if (value.sessionPersonas !== undefined) {
+    if (!value.sessionPersonas || typeof value.sessionPersonas !== 'object'
+      || Array.isArray(value.sessionPersonas)) {
+      return invalidWorkspaceConfig('sessionPersonas', 'expected-object');
+    }
+    for (const [index, [sessionId, persona]] of Object.entries(value.sessionPersonas).entries()) {
+      if (!isValidSessionPersonaKey(sessionId)) {
+        return invalidWorkspaceConfig(`sessionPersonas[${index}].key`, 'invalid-identifier');
+      }
+      try {
+        const normalized = validatePersonaId(persona);
+        if (!normalized && persona != null) {
+          return invalidWorkspaceConfig(`sessionPersonas[${index}].value`, 'invalid-persona');
+        }
+        sessionPersonas[sessionId] = normalized;
+      } catch {
+        return invalidWorkspaceConfig(`sessionPersonas[${index}].value`, 'invalid-persona');
+      }
+    }
+  }
   // Enhancement damage is isolated from the existing workspace/preset document.
   if (value.contextEnhancement && typeof value.contextEnhancement === 'object'
     && !Array.isArray(value.contextEnhancement)) {
@@ -439,6 +473,7 @@ function normalizeDocument(value) {
     sessionDirectories,
     agentPresets,
     personas,
+    sessionPersonas,
     models,
     contextEnhancement,
     deliveryTargets,
@@ -459,6 +494,7 @@ function storedDocument({
   sessionDirectories,
   agentPresets,
   personas,
+  sessionPersonas = Object.create(null),
   models,
   contextEnhancement,
   deliveryTargets,
@@ -481,6 +517,7 @@ function storedDocument({
   }
   if (Object.keys(agentPresets).length > 0) document.agentPresets = agentPresets;
   if (Object.keys(personas).length > 0) document.personas = personas;
+  if (Object.keys(sessionPersonas).length > 0) document.sessionPersonas = sessionPersonas;
   if (Object.keys(models).length > 0) document.models = models;
   if (Object.keys(contextEnhancement).length > 0) {
     document.contextEnhancement = contextEnhancement;
@@ -537,6 +574,7 @@ export class BotWorkspaceStore {
   #workspaces = {};
   #agentPresets = {};
   #personas = {};
+  #sessionPersonas = Object.create(null);
   #models = {};
   #aliases = Object.create(null);
   #busyMessageModes = Object.create(null);
@@ -576,6 +614,7 @@ export class BotWorkspaceStore {
       this.#workspaces = normalized.workspaces;
       this.#agentPresets = normalized.agentPresets;
       this.#personas = normalized.personas;
+      this.#sessionPersonas = normalized.sessionPersonas;
       this.#models = normalized.models;
       this.#aliases = normalized.aliases;
       this.#busyMessageModes = normalized.busyMessageModes;
@@ -594,6 +633,7 @@ export class BotWorkspaceStore {
       this.#workspaces = {};
       this.#agentPresets = {};
       this.#personas = {};
+      this.#sessionPersonas = Object.create(null);
       this.#models = {};
       this.#aliases = Object.create(null);
       this.#busyMessageModes = Object.create(null);
@@ -783,7 +823,67 @@ export class BotWorkspaceStore {
     return this.#personas[botIdOf(botId)] ?? null;
   }
 
-  async setPersona(botId, value, { incarnation } = {}) {
+  /** Snapshot record for one session: { found:false } or { found:true, persona }. */
+  sessionPersonaRecord(sessionId) {
+    if (!isValidSessionPersonaKey(sessionId)) return { found: false };
+    if (!Object.hasOwn(this.#sessionPersonas, sessionId)) return { found: false };
+    return { found: true, persona: this.#sessionPersonas[sessionId] ?? null };
+  }
+
+  sessionPersonaFor(sessionId) {
+    const record = this.sessionPersonaRecord(sessionId);
+    return record.found ? record.persona : null;
+  }
+
+  hasSessionPersona(sessionId) {
+    return isValidSessionPersonaKey(sessionId) && Object.hasOwn(this.#sessionPersonas, sessionId);
+  }
+
+  #rememberSessionPersona(sessionId, persona) {
+    if (!isValidSessionPersonaKey(sessionId)) return false;
+    if (Object.hasOwn(this.#sessionPersonas, sessionId) && this.#sessionPersonas[sessionId] === persona) {
+      return false;
+    }
+    // Re-insert so the newest entry is last for bounded pruning.
+    delete this.#sessionPersonas[sessionId];
+    this.#sessionPersonas[sessionId] = persona;
+    const keys = Object.keys(this.#sessionPersonas);
+    if (keys.length > SESSION_PERSONA_LIMIT) {
+      for (const stale of keys.slice(0, keys.length - SESSION_PERSONA_LIMIT)) {
+        delete this.#sessionPersonas[stale];
+      }
+    }
+    return true;
+  }
+
+  async #ensureSessionPersonaFor(botId, sessionId, personaOverride) {
+    if (!isValidSessionPersonaKey(sessionId)) return false;
+    if (Object.hasOwn(this.#sessionPersonas, sessionId)) return false;
+    const persona = personaOverride !== undefined ? validatePersonaId(personaOverride) : this.personaFor(botId);
+    this.#rememberSessionPersona(sessionId, persona);
+    try {
+      await this.#persist();
+    } catch (error) {
+      delete this.#sessionPersonas[sessionId];
+      throw error;
+    }
+    return true;
+  }
+
+  /**
+   * Freeze the bot's current default role card as this session's snapshot.
+   * Existing snapshots are never overwritten (only new sessions get a snapshot).
+   */
+  async ensureSessionPersona(botId, sessionId, personaOverride) {
+    const id = botIdOf(botId);
+    if (!this.has(id) || !isValidSessionPersonaKey(sessionId)) return false;
+    return this.#enqueue(id, async () => {
+      if (!this.has(id)) return false;
+      return this.#ensureSessionPersonaFor(id, sessionId, personaOverride);
+    });
+  }
+
+  async setPersona(botId, value, { incarnation, updateSessionId } = {}) {
     const id = botIdOf(botId);
     if (!this.has(id)
       || (incarnation !== undefined && incarnation !== this.incarnationFor(id))) {
@@ -800,14 +900,29 @@ export class BotWorkspaceStore {
         throw error;
       }
       const previous = this.#personas[id] ?? null;
-      if (previous === persona) return persona;
-      if (persona) this.#personas[id] = persona;
-      else delete this.#personas[id];
+      const updateSnapshot = isValidSessionPersonaKey(updateSessionId);
+      const hadSnapshot = updateSnapshot && Object.hasOwn(this.#sessionPersonas, updateSessionId);
+      const previousSnapshot = hadSnapshot ? this.#sessionPersonas[updateSessionId] : undefined;
+      let changed = false;
+      if (previous !== persona) {
+        if (persona) this.#personas[id] = persona;
+        else delete this.#personas[id];
+        changed = true;
+      }
+      if (updateSnapshot && (!hadSnapshot || previousSnapshot !== persona)) {
+        this.#rememberSessionPersona(updateSessionId, persona);
+        changed = true;
+      }
+      if (!changed) return persona;
       try {
         await this.#persist();
       } catch (error) {
         if (previous) this.#personas[id] = previous;
         else delete this.#personas[id];
+        if (updateSnapshot) {
+          if (hadSnapshot) this.#sessionPersonas[updateSessionId] = previousSnapshot;
+          else delete this.#sessionPersonas[updateSessionId];
+        }
         throw error;
       }
       return persona;
@@ -1519,6 +1634,9 @@ export class BotWorkspaceStore {
           throw workspaceManualEditDisabled();
         }
         assertConversationCurrent();
+        // Snapshot the bot's current default role card for this session before
+        // publishing the binding; an existing snapshot is never overwritten.
+        await this.#ensureSessionPersonaFor(id, sessionId);
         await setSession(conversationKey, sessionId);
         assertConversationCurrent();
         return {
@@ -1573,6 +1691,7 @@ export class BotWorkspaceStore {
       // This write remains inside the same bot transition as the workspace
       // mutation, so another switch or bind cannot interleave between them.
       assertConversationCurrent();
+      await this.#ensureSessionPersonaFor(id, sessionId);
       await setSession(conversationKey, sessionId);
       assertConversationCurrent();
       return {
@@ -1827,6 +1946,7 @@ export class BotWorkspaceStore {
       conversationWorkspaces,
       agentPresets: this.#agentPresets,
       personas,
+      sessionPersonas: this.#sessionPersonas,
       models: this.#models,
       contextEnhancement,
       deliveryTargets,
@@ -1846,6 +1966,7 @@ export class BotWorkspaceStore {
     if (Object.keys(this.#workspaces).length > 0
       || Object.keys(this.#agentPresets).length > 0
       || Object.keys(this.#personas).length > 0
+      || Object.keys(this.#sessionPersonas).length > 0
       || Object.keys(this.#models).length > 0
       || Object.keys(this.#aliases).length > 0
       || Object.keys(this.#busyMessageModes).length > 0
@@ -2184,6 +2305,11 @@ export function createBotWorkspaceScope(
             conversationKey: key,
             conversationGeneration: currentConversationGeneration(key),
           });
+          try {
+            await workspaces.ensureSessionPersona(botId, bot.sessionId);
+          } catch (error) {
+            console.warn('[dsh-im] unable to snapshot session persona:', error?.message ?? error);
+          }
           return bot.sessionId;
         };
       }
@@ -2695,6 +2821,12 @@ export function createBotWorkspaceScope(
             conversationKey,
             conversationGeneration,
           });
+          // Freeze the bot's default role card as this new session's snapshot.
+          try {
+            await workspaces.ensureSessionPersona(botId, sessionId, persona);
+          } catch (error) {
+            console.warn('[dsh-im] unable to snapshot session persona:', error?.message ?? error);
+          }
           return sessionId;
         };
       }
@@ -2889,6 +3021,11 @@ export function createBotWorkspaceScope(
                     sessionGenerations.set(currentSessionId, {
                       generation, conversationKey, conversationGeneration,
                     });
+                    try {
+                      await workspaces.ensureSessionPersona(botId, currentSessionId);
+                    } catch (error) {
+                      console.warn('[dsh-im] unable to snapshot session persona:', error?.message ?? error);
+                    }
                   });
                 }
               }
@@ -2979,13 +3116,19 @@ export function createBotWorkspaceScope(
         };
       }
       if (property === 'setSession') {
-        return (key, sessionId, ...args) => {
+        return async (key, sessionId, ...args) => {
           if (dsBinding(key) && target.sessionFor(key) !== sessionId) assertNoDsBinding(key);
           const entry = sessionGenerations.get(sessionId);
           if (!isCurrentScope() || generationIsStale(entry, key)) {
             return false;
           }
-          return target.setSession(key, sessionId, ...args);
+          const result = await target.setSession(key, sessionId, ...args);
+          try {
+            await workspaces.ensureSessionPersona(botId, sessionId);
+          } catch (error) {
+            console.warn('[dsh-im] unable to snapshot session persona:', error?.message ?? error);
+          }
+          return result;
         };
       }
       if (property === 'clearSession') {
