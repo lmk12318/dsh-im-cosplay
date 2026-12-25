@@ -22,13 +22,13 @@
 - **每机器人默认角色卡**：在 IM 机器人设置里从内置角色库选择角色卡；只影响新建会话，未选择时跟随全局激活角色。
 - **角色扮演**：
   - 设置页「角色扮演」全局开关；
-  - 角色库管理（对齐酒馆 SillyTavern v2 角色卡，支持导入/导出）；
+  - 角色库管理（对齐酒馆 SillyTavern v2 角色卡，支持导入/导出；`first_mes` 作为【开场白参考】注入，`post_history_instructions` 单独标注为对话历史之后的追加指令，`tags`/`creator`/`character_version`/`creator_notes` 可在设置页与 `cosplay_upsert` 工具编辑）；
   - 思考风格（中立 / 角色化）；
-  - `cosplay_show`、`cosplay_list`、`cosplay_switch`、`cosplay_upsert`、`cosplay_remove` 工具；
+  - `cosplay_show`、`cosplay_list`、`cosplay_switch`、`cosplay_upsert`、`cosplay_remove` 工具（`cosplay_switch` 支持 `target: "global" | "bot"` 与 `includeCurrentSession`）；
   - `cosplay-card-authoring` skill：让 Agent 按自然语言创建角色卡；
   - `{{cosplay_active}}` 人格变量与 `cosplay-persona` 提示段，每次模型步骤求值，开/关/换角色下一步生效。
-- **会话级角色覆盖**：IM 会话组装人格时，`cosplay_active` 会优先使用该机器人保存的默认角色卡，否则回退全局激活角色。
-- **DSH 0.3 兼容**：`package.json` 声明 `engines.dsh: "^0.3.0-rc.1"`，在当前 0.3.0-rc.4 上可正常加载。
+- **会话级角色快照**：IM 会话首次绑定机器人时，把该机器人当时的默认角色卡固化为此会话的角色快照（`sessionPersonas`，持久化在 IM workspaces 文档中）；此后修改机器人默认角色卡只影响之后新建的会话。快照值为具体角色 id 时用该角色渲染；快照为 `null`（当时选「跟随全局激活角色」）则仍随全局激活角色变化；无快照的存量会话在启动迁移时按迁移时刻的默认卡固化。`cosplay_switch` 支持 `target: "bot"` 显式修改当前会话所属机器人的默认角色卡（可选 `includeCurrentSession: true` 同时更新本会话快照）。
+- **DSH 0.3 兼容**：`package.json` 声明 `engines.dsh: "^0.3.0-rc.4"`，仅声明在当前 0.3.0-rc.4 上验证过的兼容范围。
 
 ## 安装
 
@@ -56,7 +56,7 @@ dsh plugin --profile web add --save-exact /path/to/lmk-dsh-im-cosplay
 
 1. **角色扮演**：设置 →「角色扮演」→ 打开开关、选择/新建/导入角色卡、设为当前。
 2. **IM 机器人**：设置 →「IM机器人」→ 配置渠道与机器人。机器人卡片里的「角色卡」下拉来自内置角色库，选「跟随全局激活角色」则使用全局激活角色。
-3. **会话生效**：角色卡在会话创建时决定；当前聊天若已有会话，先发送 `/new` 再发消息。
+3. **会话生效**：角色卡在会话创建（首次绑定机器人）时固化为该会话的快照；修改机器人默认角色卡只影响之后新建的会话。若当前聊天已有会话并希望立刻换角色，先发送 `/new` 再发消息，或让 Agent 用 `cosplay_switch` 的 `target: "bot", includeCurrentSession: true` 更新当前会话快照。
 
 角色卡数据保存在 profile 的 `cordis.patch.yml` 中 `cosplay-core` 行的 `config` 段（`enabled`、`thinkingStyle`、`activeRole`、`roles`），不要手工编辑它，请通过设置页或 `cosplay_*` 工具读写。
 
@@ -68,6 +68,8 @@ node plugin-src/client/build.mjs   # 生成 lib/client.js（IM + 角色扮演设
 node plugin-src/host/build.mjs     # 生成 lib/index.js（IM 主机）与 lib/cosplay.js（cosplay 主机）
 node scripts/verify-package.mjs    # 产物与并入逻辑校验
 ```
+
+> 其余 `scripts/verify-*.mjs` 需要外部 DSH checkout 或浏览器环境（如 `CHROME_PATH`），不纳入 `npm test`；可离线直接运行的是 `scripts/verify-package.mjs`（已由 `npm run check` 串起）与 `scripts/verify-interface-language.mjs --check-scopes`。
 
 构建依赖：`esbuild`、`react`、`react-dom` 等开发依赖；`@deepseek-ai/schemastery` 为运行时依赖；其余 `@deepseek-ai/dsh-*` 由 DSH 宿主解析，不打包第二份，并在 `peerDependencies` 中声明（DSH 对 `link:` 安装的插件只拦截其 peer 声明过的宿主包，缺少声明时并入的 `cosplay-core` 行会因找不到 `@deepseek-ai/dsh-system-prompt` 而无法激活）。
 

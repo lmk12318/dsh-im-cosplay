@@ -25,8 +25,8 @@ Both upstream projects are MIT licensed; original copyright notices are kept in 
   - `cosplay_show`, `cosplay_list`, `cosplay_switch`, `cosplay_upsert`, `cosplay_remove` tools;
   - `cosplay-card-authoring` skill for natural-language role-card creation;
   - `{{cosplay_active}}` persona variable and `cosplay-persona` prompt section, evaluated on every model step.
-- **Per-session role override**: when assembling a persona for an IM session, `cosplay_active` prefers the bot's saved default role and falls back to the global active role.
-- **DSH 0.3 ready**: declares `engines.dsh: "^0.3.0-rc.1"` and loads on the current 0.3.0-rc.4 runtime.
+- **Per-session role snapshot**: when an IM session is first bound to its bot, the bot's then-current default role card is frozen as that session's snapshot (`sessionPersonas`, persisted in the IM workspaces document); later changes to the bot default only affect sessions created afterwards. A concrete role id in the snapshot renders that role; `null` (the bot was set to "follow the global active role") keeps following the global active role; legacy sessions without a snapshot are frozen at startup migration using the default card of that moment. `cosplay_switch` accepts `target: "bot"` to explicitly change the current session bot's default role card (and `includeCurrentSession: true` to update this session's snapshot too).
+- **DSH 0.3 ready**: declares `engines.dsh: "^0.3.0-rc.4"` and is verified on the current 0.3.0-rc.4 runtime.
 
 ## Install
 
@@ -54,7 +54,7 @@ If both `@xmanrui/dsh-im` and `dsh-cosplay` were installed:
 
 1. **Role-play**: Settings → "角色扮演" → turn on the switch, create/import a role card, and set it active.
 2. **IM bots**: Settings → "IM机器人" → configure channels and bots. The "角色卡" dropdown on each bot card comes from the built-in role library; "跟随全局激活角色" uses the global active role.
-3. **Session effect**: the role card is chosen when a session is created; for an existing chat, send `/new` first.
+3. **Session effect**: the role card is frozen as a snapshot when the session is created (first bound to the bot); changing the bot default only affects sessions created afterwards. To change the role of an existing chat immediately, send `/new` first, or have the Agent call `cosplay_switch` with `target: "bot", includeCurrentSession: true`.
 
 Role data lives in the `config` of the `cosplay-core` row in the profile's `cordis.patch.yml` (`enabled`, `thinkingStyle`, `activeRole`, `roles`). Edit it through the settings page or the `cosplay_*` tools, not by hand.
 
