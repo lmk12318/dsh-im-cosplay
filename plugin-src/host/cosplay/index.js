@@ -17,7 +17,7 @@
  * 本行是纯主机平面：不依赖任何 preset。全局生效范围含所有会话与子代理
  * （Round 3 已与用户确认）。
  *
- * 兼容性说明（历史沿革，当前目标运行时 DSH 0.3.0-rc.4）：
+ * 兼容性说明（历史沿革，当前目标运行时 DSH 0.4.0-rc.2）：
  *   - 0.2.0 移除 `@deepseek-ai/dsh-settings` 的 `settingsNamespace` 与
  *     `ctx.settings.register/get/replace`；状态改由本行 Config +
  *     `ctx.settings.update(ENTRY_ID, patch)` 承载（旧 settings.yaml 由运行时
@@ -27,7 +27,6 @@
  *   - 0.2.0 的 Remote marker 表写在原型上，装饰器可手工以等价 context 应用。
  */
 import z from '@deepseek-ai/schemastery'
-import { PERSONA_SUFFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import {
@@ -87,6 +86,10 @@ const RoleCardSchema = z.object({
 export const Config = z.object({
   enabled: z.boolean().default(false).volatile(),
   thinkingStyle: z.union(['neutral', 'role']).default('neutral').volatile(),
+  // 角色库写入/切换属于全局管理操作。IM 会话里默认禁止模型调用写类工具，
+  // 防止经开放群聊把任意 system_prompt 写进角色库、影响全部会话；设置页的
+  // Remote 通道（经宿主鉴权）与宿主内会话不受此限制。true 时显式放开。
+  allowImToolMutation: z.boolean().default(false).volatile(),
   // 默认激活内置示例角色：该意图必须落在 schema 默认值上，否则首次写入
   // （补丁里 activeRole 为空串）会把"默认激活"抹掉。用户主动退出扮演写入空串后，
   // 空串即用户选择，不会被默认值覆盖。
@@ -369,6 +372,80 @@ export function apply(ctx, config) {
     const globalRole = state.activeRole ? findRole(state, state.activeRole) : null
     return globalRole ? `全局激活角色「${globalRole.name}」` : '默认身份（未选择角色）'
   }
+  // ── IM 会话写操作门控 ─────────────────────────────────────────────────────
+  // 判定这次工具调用是否来自 IM 机器人会话（含由 IM 会话派生的子代理）。
+  // 任一步无法确认时按 IM 处理（fail closed）：宁可拒绝宿主内一次写入，也不
+  // 让开放群聊里的任意成员借模型改写全局角色库。
+  const sessionsService = () => {
+    try {
+      return typeof ctx.get === 'function' ? ctx.get('sessions') : null
+    } catch {
+      return null
+    }
+  }
+  const imBoundSessionId = (sessionId) => {
+    if (!sessionId) return null
+    const dshIm = dshImService()
+    if (!dshIm) return null
+    try {
+      if (typeof dshIm.describeConversationSync === 'function'
+        && dshIm.describeConversationSync(sessionId)) return sessionId
+    } catch {
+      // 查询失败按未命中处理，由下方父链继续判断
+    }
+    try {
+      if (typeof dshIm.describePersonaForSession === 'function'
+        && dshIm.describePersonaForSession(sessionId)) return sessionId
+    } catch {
+      // 同上
+    }
+    return null
+  }
+  const sessionIdentityOf = (session) => {
+    if (!session || typeof session !== 'object') return null
+    const id = session.header?.id ?? session.id ?? session.sessionId
+    return typeof id === 'string' && id ? id : null
+  }
+  /** Returns true (IM-originated), false (host/web), or null (cannot tell). */
+  const isImOriginated = (exec) => {
+    const agent = exec?.agent
+    const sessionId = sessionIdOf(exec)
+    const direct = agent?.session ?? null
+    const directId = sessionIdentityOf(direct) ?? sessionId
+    if (imBoundSessionId(directId ?? sessionId)) return true
+    if (!direct) {
+      // 只有 agent.id：父链不可见；若 dshIm 有记录则上面已命中。
+      return false
+    }
+    let current = direct
+    const seen = new Set()
+    for (let depth = 0; depth < 16; depth += 1) {
+      const id = sessionIdentityOf(current)
+      if (!id || seen.has(id)) return null
+      seen.add(id)
+      if (imBoundSessionId(id)) return true
+      const parentId = current.header?.parentSession
+      if (!parentId) return false
+      const sessions = sessionsService()
+      let parent = null
+      try {
+        parent = typeof sessions?.get === 'function' ? sessions.get(parentId) : null
+      } catch {
+        parent = null
+      }
+      if (!parent) return null
+      current = parent
+    }
+    return null
+  }
+  const imToolMutationDenied = (exec) => {
+    if (readField(readState().allowImToolMutation) === true) return null
+    // true = IM 会话；null = 无法确认来源（例如父会话已不可见）——按 IM 处理。
+    if (isImOriginated(exec) === false) return null
+    return '当前会话来自 IM 机器人。角色库写入与角色切换是全局管理操作，默认不能在 IM 会话里通过工具执行；'
+      + '请在 DSH 设置 →「角色扮演」中操作，或由管理员在插件配置中开启 cosplay 的 allowImToolMutation。'
+  }
+
   const formatPersonaError = (err) => {
     const code = err?.code
     const message = err?.message ?? String(err)
@@ -505,6 +582,8 @@ export function apply(ctx, config) {
     },
     output: textOutput,
     async execute(args, exec) {
+      const denied = imToolMutationDenied(exec)
+      if (denied) return denied
       const state = read()
       if (!state.enabled) {
         return 'Cosplay 模式未开启。请先在设置页「角色扮演」中打开开关（或安装后由用户主动开启），再切换角色。'
@@ -583,7 +662,9 @@ export function apply(ctx, config) {
       creator_notes: { type: 'string', description: '备注（不注入人格）。' },
     },
     output: textOutput,
-    async execute(args) {
+    async execute(args, exec) {
+      const denied = imToolMutationDenied(exec)
+      if (denied) return denied
       let savedId = null
       try {
         const next = await mutate((current) => {
@@ -607,7 +688,9 @@ export function apply(ctx, config) {
       id: { type: 'string', required: true, description: '要删除的角色 id。' },
     },
     output: textOutput,
-    async execute(args) {
+    async execute(args, exec) {
+      const denied = imToolMutationDenied(exec)
+      if (denied) return denied
       const state = read()
       if (!findRole(state, args.id)) return `未找到角色: ${args.id}`
       await mutate((current) => removeRole(current, args.id))

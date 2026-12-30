@@ -967,13 +967,20 @@ export function weixinMessageId(message) {
   return nonEmptyString(message?.client_id);
 }
 
+export { stripThinkBlocks } from '../shared/think-blocks.mjs';
+
 export function splitWeixinText(text, maxChars = DEFAULT_WEIXIN_MAX_MESSAGE_CHARS) {
-  if (text.length <= maxChars) return [text];
+  // A zero, negative or non-integral configured limit would make the loop
+  // below fail to advance. Fall back to the protocol default instead.
+  const limit = Number.isSafeInteger(maxChars) && maxChars > 0
+    ? maxChars
+    : DEFAULT_WEIXIN_MAX_MESSAGE_CHARS;
+  if (text.length <= limit) return [text];
   const chunks = [];
   let remaining = text;
-  while (remaining.length > maxChars) {
-    let splitAt = remaining.lastIndexOf('\n', maxChars);
-    if (splitAt < Math.floor(maxChars * 0.6)) splitAt = maxChars;
+  while (remaining.length > limit) {
+    let splitAt = remaining.lastIndexOf('\n', limit);
+    if (splitAt < Math.floor(limit * 0.6)) splitAt = limit;
     chunks.push(remaining.slice(0, splitAt));
     remaining = remaining.slice(splitAt).replace(/^\n+/, '');
   }

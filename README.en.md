@@ -26,7 +26,7 @@ Both upstream projects are MIT licensed; original copyright notices are kept in 
   - `cosplay-card-authoring` skill for natural-language role-card creation;
   - `{{cosplay_active}}` persona variable and `cosplay-persona` prompt section, evaluated on every model step.
 - **Per-session role snapshot**: when an IM session is first bound to its bot, the bot's then-current default role card is frozen as that session's snapshot (`sessionPersonas`, persisted in the IM workspaces document); later changes to the bot default only affect sessions created afterwards. A concrete role id in the snapshot renders that role; `null` (the bot was set to "follow the global active role") keeps following the global active role; legacy sessions without a snapshot are frozen at startup migration using the default card of that moment. `cosplay_switch` accepts `target: "bot"` to explicitly change the current session bot's default role card (and `includeCurrentSession: true` to update this session's snapshot too).
-- **DSH 0.3 ready**: declares `engines.dsh: "^0.3.0-rc.4"` and is verified on the current 0.3.0-rc.4 runtime.
+- **DSH 0.4 ready**: declares `engines.dsh: "^0.4.0-rc.1"` and is verified on the current 0.4.0-rc.1 runtime (0.3.x is no longer inside the declared range).
 
 ## Install
 
@@ -57,6 +57,8 @@ If both `@xmanrui/dsh-im` and `dsh-cosplay` were installed:
 3. **Session effect**: the role card is frozen as a snapshot when the session is created (first bound to the bot); changing the bot default only affects sessions created afterwards. To change the role of an existing chat immediately, send `/new` first, or have the Agent call `cosplay_switch` with `target: "bot", includeCurrentSession: true`.
 
 Role data lives in the `config` of the `cosplay-core` row in the profile's `cordis.patch.yml` (`enabled`, `thinkingStyle`, `activeRole`, `roles`). Edit it through the settings page or the `cosplay_*` tools, not by hand.
+
+**IM tool-mutation gate**: `cosplay_switch`, `cosplay_upsert`, and `cosplay_remove` are disabled inside IM bot sessions (including their subagents) by default, so a member of an open group cannot use the model to rewrite the global role library and system prompt. `cosplay_show` and `cosplay_list` stay read-only and open. Manage role cards from the settings page; to explicitly allow write tools inside IM sessions, set `allowImToolMutation: true` in the `cosplay-core` config.
 
 ## Build and verify
 

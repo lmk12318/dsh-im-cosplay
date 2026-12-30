@@ -24,7 +24,6 @@ import {
 } from './agent-preset.mjs';
 import {
   normalizePersonaCatalog,
-  normalizePersonaId,
   unavailablePersona,
   validatePersonaId,
 } from './persona.mjs';
@@ -42,6 +41,7 @@ import {
 import {
   confirmsModelSelection,
   modelCatalogEntry,
+  modelCatalogHas,
   normalizeModelCatalog,
   sameModelSelection,
   validateModelSelection,
@@ -2883,6 +2883,70 @@ export function createBotWorkspaceScope(
             // actual outcome even if a workspace switch commits concurrently.
             return target[method](sessionId, ...args);
           };
+          const ensureAvailableSessionModel = async (args) => {
+            const options = typeof args[1] === 'number' ? { timeoutMs: args[1] } : args[1] ?? {};
+            const signal = options?.signal;
+            const assertActive = () => {
+              signal?.throwIfAborted?.();
+              if (!isCurrentSession()) {
+                throw workspaceSessionStale('The bot workspace changed before this prompt started.');
+              }
+            };
+            assertActive();
+            const defaultModel = workspaces.modelFor(botId);
+            if (!defaultModel || typeof target.getSessionModels !== 'function') return;
+            // A stale scope or cancellation belongs to the caller even when the
+            // failing read/selection surfaces another error; ordinary catalog
+            // failures instead keep the original ask behavior.
+            const rethrowStaleOrAbort = (error) => {
+              assertActive();
+              if (signal?.aborted) throw signal.reason ?? error;
+              if (error?.code === WORKSPACE_SESSION_STALE) throw error;
+            };
+            let sessionModels;
+            try {
+              sessionModels = await target.getSessionModels(sessionId, signal ? { signal } : {});
+            } catch (error) {
+              // A transient catalog read failure must not be mistaken for an
+              // invalid selection; keep the original ask behavior.
+              rethrowStaleOrAbort(error);
+              return;
+            }
+            assertActive();
+            const failures = Array.isArray(sessionModels?.failures) ? sessionModels.failures : [];
+            const catalog = { groups: sessionModels?.groups, failures };
+            const providerUnavailable = (selection) => failures
+              .some((failure) => failure?.id === selection?.provider);
+            // A provider listed in failures could not be read this time; that is
+            // not proof its model was removed, so never override a working
+            // /model choice on that evidence.
+            if (providerUnavailable(sessionModels?.current)) return;
+            // Keep any selection that still exists in the current catalog,
+            // including one explicitly chosen with /model.
+            if (modelCatalogHas(catalog, sessionModels?.current)) return;
+            // A default whose provider failed this read is not selectable.
+            if (providerUnavailable(defaultModel)) return;
+            // Only switch to a default that the same catalog still offers.
+            if (!modelCatalogHas(catalog, defaultModel)) return;
+            if (typeof target.selectSessionModel !== 'function') return;
+            let selected;
+            try {
+              selected = await target.selectSessionModel(
+                sessionId,
+                defaultModel,
+                signal ? { signal } : {},
+              );
+            } catch (error) {
+              rethrowStaleOrAbort(error);
+              return;
+            }
+            assertActive();
+            if (!confirmsModelSelection(selected?.selected, defaultModel)) {
+              const error = new Error('Harness did not confirm the selected model');
+              error.code = 'model-selection-mismatch';
+              throw error;
+            }
+          };
           let replySessionId = sessionId;
           return Object.freeze({
             sessionId,
@@ -2960,14 +3024,15 @@ export function createBotWorkspaceScope(
                   'The bot workspace changed before this prompt started.',
                 );
               }
-              if (dsBotId) {
-                const bot = await dsBot?.resolve(dsBotId);
-                if (!bot) throw deliveryTargetError('ds-bot-unavailable', 'DS Bot 当前不可用。');
-                if (bot.sessionId !== sessionId || !isCurrentSession()) {
-                  throw workspaceSessionStale('DS Bot changed before this prompt started.');
-                }
+              if (!dsBotId) {
+                await ensureAvailableSessionModel(args);
+                return target.ask(sessionId, ...args);
               }
-              if (!dsBotId) return target.ask(sessionId, ...args);
+              const bot = await dsBot?.resolve(dsBotId);
+              if (!bot) throw deliveryTargetError('ds-bot-unavailable', 'DS Bot 当前不可用。');
+              if (bot.sessionId !== sessionId || !isCurrentSession()) {
+                throw workspaceSessionStale('DS Bot changed before this prompt started.');
+              }
               const options = typeof args[1] === 'number' ? { timeoutMs: args[1] } : args[1] ?? {};
               const handoffResources = { stagedBatches: [] };
               let currentSessionId = sessionId;

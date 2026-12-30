@@ -4,7 +4,6 @@ import { timingSafeEqual } from 'node:crypto';
 import {
   WECOM_APP_STREAM_PLACEHOLDER,
   buildEncryptedReply,
-  createUserCrypto,
   isXmlFormat,
   parseWecomAppPlainMessage,
   parseWecomAppXmlBody,

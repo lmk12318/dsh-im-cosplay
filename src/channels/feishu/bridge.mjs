@@ -96,7 +96,7 @@ import {
 } from '../shared/message-failure.mjs';
 import { beginStatusReaction } from '../shared/status-reaction.mjs';
 import {
-  COMMAND_PERMISSION_DENIED_MESSAGE,
+  accessDeniedNotice,
   evaluateInboundAccess,
 } from '../shared/inbound-access.mjs';
 import { isSharedLocalCommand } from '../shared/command-permission.mjs';
@@ -1591,12 +1591,13 @@ export class FeishuHarnessBridge {
       if (this.#state.hasSeen(messageId)) return;
       await this.#state.markSeen(messageId);
       this.#logAccessDenied(event.message.chat_type === 'p2p' ? 'direct' : 'group', access.reason);
-      if (access.reason === 'command-not-allowed') {
+      const notice = accessDeniedNotice(access);
+      if (notice !== null) {
         this.#status.lastMessageAt = new Date().toISOString();
         this.#status.messagesReceived += 1;
         await this.#send(
           event.message.chat_id,
-          t(COMMAND_PERMISSION_DENIED_MESSAGE),
+          notice,
           { replyTo: event.message.message_id },
         );
         this.#status.messagesReplied += 1;
@@ -1853,10 +1854,11 @@ export class FeishuHarnessBridge {
       });
       if (!transcribedAccess.allowed) {
         this.#logAccessDenied(event.message.chat_type === 'p2p' ? 'direct' : 'group', transcribedAccess.reason);
-        if (transcribedAccess.reason === 'command-not-allowed') {
+        const voiceNotice = accessDeniedNotice(transcribedAccess);
+        if (voiceNotice !== null) {
           await this.#send(
             event.message.chat_id,
-            t(COMMAND_PERMISSION_DENIED_MESSAGE),
+            voiceNotice,
             { replyTo: event.message.message_id },
           );
           this.#status.messagesReplied += 1;
@@ -2579,14 +2581,17 @@ export class FeishuHarnessBridge {
     const access = evaluateInboundAccess(this.#accessPolicy, {
       conversationType,
       senderIds: operatorOpenId,
+      text: resolvedAction.startsWith('workspace:')
+        ? `/workspace ${resolvedAction.slice('workspace:'.length)}` : '',
       // These buttons are the card equivalent of an ordinary approval or
       // question reply. Every other card action remains command-gated.
       isCommand: !isInteractionResponse,
     });
     if (!access.allowed) {
       this.#logAccessDenied(conversationType, access.reason);
-      if (access.reason === 'command-not-allowed') {
-        return this.#send(route.chatId, t(COMMAND_PERMISSION_DENIED_MESSAGE))
+      const cardNotice = accessDeniedNotice(access);
+      if (cardNotice !== null) {
+        return this.#send(route.chatId, cardNotice)
           .catch(() => undefined);
       }
       return Promise.resolve();

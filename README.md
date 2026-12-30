@@ -28,7 +28,7 @@
   - `cosplay-card-authoring` skill：让 Agent 按自然语言创建角色卡；
   - `{{cosplay_active}}` 人格变量与 `cosplay-persona` 提示段，每次模型步骤求值，开/关/换角色下一步生效。
 - **会话级角色快照**：IM 会话首次绑定机器人时，把该机器人当时的默认角色卡固化为此会话的角色快照（`sessionPersonas`，持久化在 IM workspaces 文档中）；此后修改机器人默认角色卡只影响之后新建的会话。快照值为具体角色 id 时用该角色渲染；快照为 `null`（当时选「跟随全局激活角色」）则仍随全局激活角色变化；无快照的存量会话在启动迁移时按迁移时刻的默认卡固化。`cosplay_switch` 支持 `target: "bot"` 显式修改当前会话所属机器人的默认角色卡（可选 `includeCurrentSession: true` 同时更新本会话快照）。
-- **DSH 0.3 兼容**：`package.json` 声明 `engines.dsh: "^0.3.0-rc.4"`，仅声明在当前 0.3.0-rc.4 上验证过的兼容范围。
+- **DSH 0.4 兼容**：`package.json` 声明 `engines.dsh: "^0.4.0-rc.1"`，仅声明在当前 0.4.0-rc.1 上验证过的兼容范围（0.3.x 已不再纳入声明范围）。
 
 ## 安装
 
@@ -59,6 +59,8 @@ dsh plugin --profile web add --save-exact /path/to/lmk-dsh-im-cosplay
 3. **会话生效**：角色卡在会话创建（首次绑定机器人）时固化为该会话的快照；修改机器人默认角色卡只影响之后新建的会话。若当前聊天已有会话并希望立刻换角色，先发送 `/new` 再发消息，或让 Agent 用 `cosplay_switch` 的 `target: "bot", includeCurrentSession: true` 更新当前会话快照。
 
 角色卡数据保存在 profile 的 `cordis.patch.yml` 中 `cosplay-core` 行的 `config` 段（`enabled`、`thinkingStyle`、`activeRole`、`roles`），不要手工编辑它，请通过设置页或 `cosplay_*` 工具读写。
+
+**IM 会话写操作门控**：`cosplay_switch`、`cosplay_upsert`、`cosplay_remove` 默认禁止在 IM 机器人会话（含其子代理）中调用，避免开放群聊里的任意成员经模型改写全局角色库与系统提示；`cosplay_show`、`cosplay_list` 保持只读开放。管理员请在设置页「角色扮演」中管理角色卡；如确需在 IM 会话内放开写工具，可在 `cosplay-core` 配置中显式设置 `allowImToolMutation: true`。
 
 ## 构建与校验
 

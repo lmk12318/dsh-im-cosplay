@@ -9,6 +9,7 @@ import { t } from './i18n.mjs';
 
 /** 角色卡 id：cosplay 生成的 slug 或用户自定义字符集。 */
 export const PERSONA_ID = /^[A-Za-z0-9_-]{1,128}$/;
+const PERSONA_CATALOG_ERROR = /^[A-Za-z0-9_.:-]{1,64}$/u;
 
 export function normalizePersonaId(value) {
   if (value == null || value === '') return null;
@@ -56,18 +57,44 @@ export function normalizePersonaCatalog(value) {
     seen.add(item.id);
     items.push(item);
   }
-  return { items };
+  const error = typeof value.error === 'string' && PERSONA_CATALOG_ERROR.test(value.error)
+    ? value.error
+    : undefined;
+  return { items, ...(error ? { error } : {}) };
 }
 
-/** 读取 dsh-cosplay 角色库目录；服务缺失/异常时返回空目录（面板仅能跟随全局）。 */
+/**
+ * 读取 dsh-cosplay 角色库目录。失败时返回空目录并附带可诊断的 error，
+ * 同时写一次 warning；调用方仍可只读取 items，保持旧契约兼容。
+ */
 export async function listPersonaCatalog(ctx) {
+  const failed = (error) => {
+    const code = typeof error?.code === 'string' && PERSONA_CATALOG_ERROR.test(error.code)
+      ? error.code
+      : 'persona-catalog-unavailable';
+    try {
+      const logger = typeof ctx?.logger === 'function'
+        ? ctx.logger('dsh-im:persona')
+        : (ctx?.logger ?? console);
+      logger?.warn?.(`[dsh-im] unable to read the cosplay role catalog [${code}]`);
+    } catch {
+      // Diagnosing a catalog failure must never throw into the channel.
+    }
+    return { items: [], error: code };
+  };
   try {
     const service = typeof ctx?.get === 'function' ? ctx.get('cosplay') : ctx?.cosplay;
+    if (!service || typeof service.getState !== 'function') {
+      return failed({ code: 'cosplay-service-unavailable' });
+    }
     const state = service?.getState?.();
+    if (!Array.isArray(state?.roles)) {
+      return failed({ code: 'cosplay-state-invalid' });
+    }
     const roles = Array.isArray(state?.roles) ? state.roles : [];
     return normalizePersonaCatalog({ items: roles });
-  } catch {
-    return { items: [] };
+  } catch (error) {
+    return failed(error);
   }
 }
 

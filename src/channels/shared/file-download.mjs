@@ -27,7 +27,12 @@ export async function fetchFileStream(url, {
   headers,
   signal,
   allowedHosts,
+  maxBytes,
 } = {}) {
+  const limit = maxBytes === undefined ? null : Number(maxBytes);
+  if (limit !== null && (!Number.isSafeInteger(limit) || limit < 0)) {
+    throw new TypeError('maxBytes must be a non-negative safe integer');
+  }
   const target = new URL(url);
   if (target.protocol !== 'https:') throw new Error('File download URL must use HTTPS');
   if (!hostedByMessagingPlatform(target, allowedHosts)) {
@@ -53,9 +58,32 @@ export async function fetchFileStream(url, {
     error.status = response?.status;
     throw error;
   }
-  if (response.body?.[Symbol.asyncIterator]) return { stream: response.body };
+  if (response.body?.[Symbol.asyncIterator]) {
+    if (limit === null) return { stream: response.body };
+    const bounded = (async function* boundedBody() {
+      let length = 0;
+      for await (const chunk of response.body) {
+        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+        length += buffer.length;
+        if (length > limit) {
+          await cancelResponseBody(response);
+          const error = new Error(`File download exceeded ${limit} bytes`);
+          error.code = 'file-too-large';
+          throw error;
+        }
+        yield buffer;
+      }
+    }());
+    return { stream: bounded };
+  }
   if (typeof response.arrayBuffer === 'function') {
     const data = Buffer.from(await response.arrayBuffer());
+    if (limit !== null && data.length > limit) {
+      await cancelResponseBody(response);
+      const error = new Error(`File download exceeded ${limit} bytes`);
+      error.code = 'file-too-large';
+      throw error;
+    }
     return {
       stream: (async function* fileBody() { yield data; }()),
     };

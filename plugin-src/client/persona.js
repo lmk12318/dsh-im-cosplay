@@ -37,8 +37,12 @@ export function normalizePersonaCatalog(value) {
         : id;
     items.push({ id, label });
   }
+  const error = typeof value.error === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/u.test(value.error)
+    ? value.error
+    : undefined;
   return {
     items,
+    ...(error ? { error } : {}),
   };
 }
 

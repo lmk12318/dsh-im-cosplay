@@ -3,7 +3,6 @@ import { publicMessageFailure } from '../shared/message-failure.mjs';
 import { t } from '../shared/i18n.mjs';
 import { deriveMatrixBotIdentity, maskMatrixBotId } from './matrix-config-store.mjs';
 import { inspectMatrixCredentials, isMatrixUserId, validateMatrixHomeserver } from './matrix-api.mjs';
-import { MATRIX_DESCRIPTOR } from './matrix-bridge.mjs';
 
 function cleanString(value) {
   return typeof value === 'string' && value.trim() ? value.trim() : null;

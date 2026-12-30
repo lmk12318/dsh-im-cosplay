@@ -22,7 +22,7 @@ import { normalizeConversationDirectory, validateConversationDirectory } from '.
 import { resolveRpcAuthority } from '../../rpc-authority.mjs';
 import { publicWorkspaceError, validWorkspacePayload } from '../shared/workspace-rpc.mjs';
 import { validAgentPresetPayload } from '../shared/agent-preset-rpc.mjs';
-import { SET_PERSONA_ENDPOINT, validPersonaPayload } from '../shared/persona-rpc.mjs';
+import { validPersonaPayload } from '../shared/persona-rpc.mjs';
 import { validModelPayload } from '../shared/model-setting-rpc.mjs';
 import { validContextEnhancementPayload } from '../shared/context-enhancement-rpc.mjs';
 import { SET_ACCESS_POLICY_ENDPOINT, validAccessPolicyPayload } from '../shared/access-policy-rpc.mjs';

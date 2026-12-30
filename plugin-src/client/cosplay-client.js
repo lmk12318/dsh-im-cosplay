@@ -140,6 +140,7 @@ export function createCosplayStore(getRemote) {
   let snapshot = { status: 'loading', value: undefined }
   const listeners = new Set()
   let retryFn = null
+  let loadGeneration = 0
   const emit = () => {
     for (const listener of [...listeners]) listener()
   }
@@ -148,10 +149,43 @@ export function createCosplayStore(getRemote) {
     emit()
   }
   const unavailable = (error) => ({ status: 'unavailable', value: undefined, error })
+  // A failed reload keeps the already loaded role library instead of turning
+  // the whole page into an unavailable state.
+  const loadFailure = (message) => {
+    if (snapshot.value === undefined) {
+      settle(unavailable(message))
+    } else {
+      settle({ ...snapshot, status: 'ready', error: message })
+    }
+  }
   // A failed write/refresh keeps the loaded page data; only the error is surfaced.
   const softError = (message) => {
     if (snapshot.value === undefined) settle(unavailable(message))
     else settle({ ...snapshot, status: 'ready', error: message })
+  }
+  const beginOperation = () => {
+    loadGeneration += 1
+    return loadGeneration
+  }
+  const isCurrent = (generation) => generation === loadGeneration
+  const loadCatalog = async () => {
+    // Focus, visibility and the reload button may overlap. Only the newest
+    // request may commit, otherwise an older response can restore stale roles.
+    const generation = beginOperation()
+    const remote = getRemote()
+    if (remote === undefined) {
+      if (isCurrent(generation)) loadFailure(tr('cosplay Remote 未挂载'))
+      return
+    }
+    try {
+      const res = await remote.getState()
+      if (!isCurrent(generation)) return
+      if (res?.ok) settle({ status: 'ready', value: res.value })
+      else loadFailure(res?.error?.message ?? tr('读取失败'))
+    } catch (error) {
+      if (!isCurrent(generation)) return
+      loadFailure(String(error && error.message ? error.message : error))
+    }
   }
   return {
     subscribe: (listener) => {
@@ -161,36 +195,29 @@ export function createCosplayStore(getRemote) {
     getSnapshot: () => snapshot,
     /** 把挂载期的失败显式落到快照，界面据此显示原因而不是停在"加载中"。 */
     fail(error) {
-      settle(unavailable(String(error && error.message ? error.message : error)))
+      beginOperation()
+      loadFailure(String(error && error.message ? error.message : error))
     },
     setRetry(fn) {
       retryFn = typeof fn === 'function' ? fn : null
     },
     async retry() {
       if (!retryFn) return
+      // Retry is an operation too: an older load must not commit while the
+      // remount it triggers is still running.
+      beginOperation()
       settle({ status: 'loading', value: undefined })
       await retryFn()
     },
-    async load() {
-      const remote = getRemote()
-      if (remote === undefined) {
-        settle(unavailable(tr('cosplay Remote 未挂载')))
-        return
-      }
-      try {
-        const res = await remote.getState()
-        if (res?.ok) settle({ status: 'ready', value: res.value })
-        else settle(unavailable(res?.error?.message ?? tr('读取失败')))
-      } catch (error) {
-        settle(unavailable(String(error && error.message ? error.message : error)))
-      }
-    },
+    load: loadCatalog,
     /** 执行一次写操作；成功后用返回值刷新快照，失败时保留旧数据并抛错。 */
     async mutate(fn) {
+      // A load that started before this write must not overwrite its result.
+      const generation = beginOperation()
       const remote = getRemote()
       if (remote === undefined) {
         const message = tr('cosplay Remote 未挂载')
-        softError(message)
+        if (isCurrent(generation)) softError(message)
         throw new Error(message)
       }
       let res
@@ -198,8 +225,19 @@ export function createCosplayStore(getRemote) {
         res = await fn(remote)
       } catch (error) {
         const message = String(error && error.message ? error.message : error)
-        softError(message)
+        if (isCurrent(generation)) softError(message)
         throw new Error(message)
+      }
+      // A newer load/mutation superseded this response; never let it commit.
+      if (!isCurrent(generation)) {
+        if (res?.ok) {
+          // The server committed this write, but a newer operation already owns
+          // the snapshot. Refresh once so the committed write becomes visible;
+          // loadCatalog never mutates, so this cannot loop.
+          void loadCatalog()
+          return res.value
+        }
+        throw new Error(res?.error?.message ?? tr('写入失败'))
       }
       if (res?.ok) {
         settle({ status: 'ready', value: res.value })
@@ -346,6 +384,32 @@ function CosplaySection({ store }) {
   // store 的 subscribe/getSnapshot 是闭包函数（非 this 方法），可安全裸引用
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot)
   const value = snapshot.value
+
+  // The store is loaded once when the client plugin mounts. A role created by
+  // another Session through cosplay_upsert does not push an update here, so
+  // refresh whenever this section mounts and whenever the user returns to the
+  // page. A full browser reload is not required.
+  React.useEffect(() => {
+    void store.load()
+    const refresh = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+      void store.load()
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', refresh)
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', refresh)
+    }
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', refresh)
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', refresh)
+      }
+    }
+  }, [store])
 
   const [editingId, setEditingId] = useState(null) // null = 新建
   const [form, setForm] = useState(EMPTY_FORM)
@@ -569,6 +633,7 @@ function CosplaySection({ store }) {
         h('div', { style: styles.title }, '角色库'),
         h('button', { type: 'button', style: styles.buttonPrimary, onClick: () => beginEdit(null) }, '＋ 新建角色'),
         h('button', { type: 'button', style: styles.button, onClick: () => importFileRef.current?.click() }, '导入角色卡'),
+        h('button', { type: 'button', style: styles.button, onClick: () => { void store.load() } }, tr('重新读取')),
         h('input', { ref: importFileRef, type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: (e) => { if (e.target.files?.[0]) importRole(e.target.files[0]) } }),
       ),
       roles.length === 0

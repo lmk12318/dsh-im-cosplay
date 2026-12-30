@@ -81,6 +81,7 @@ import {
   setLastMessageFailure,
 } from '../shared/message-failure.mjs';
 import {
+  accessDeniedNotice,
   COMMAND_PERMISSION_DENIED_MESSAGE,
   evaluateInboundAccess,
 } from '../shared/inbound-access.mjs';
@@ -943,10 +944,15 @@ export class DingtalkHarnessBridge {
     });
     let result;
     if (!access.allowed) {
+      // The menu card has always answered any denial with the command notice;
+      // keep that, and let the shared helper upgrade the workspace-path refusal.
       await this.#api.updateMenuCard({
         clientId: this.#clientId, clientSecret: this.#clientSecret,
         cardInstanceId: entry.cardInstanceId,
-        data: { notice: t(COMMAND_PERMISSION_DENIED_MESSAGE) }, signal: this.#signal,
+        data: {
+          notice: accessDeniedNotice(access) ?? t(COMMAND_PERMISSION_DENIED_MESSAGE),
+        },
+        signal: this.#signal,
       });
       return;
     }
@@ -1263,12 +1269,13 @@ export class DingtalkHarnessBridge {
     task = Promise.resolve().then(async () => {
       if (this.#state.hasSeen(messageId)) return;
       await this.#state.markSeen(messageId);
-      if (access.reason === 'command-not-allowed' && sessionWebhook) {
+      const notice = accessDeniedNotice(access);
+      if (notice !== null && sessionWebhook) {
         increment(this.#status, 'messagesReceived');
         this.#status.lastMessageAt = new Date().toISOString();
         await this.#send(
           sessionWebhook,
-          t(COMMAND_PERMISSION_DENIED_MESSAGE),
+          notice,
           this.#atUsersFor(message),
         );
         increment(this.#status, 'messagesReplied');

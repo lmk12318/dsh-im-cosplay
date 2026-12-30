@@ -34,7 +34,20 @@ function stateWith(roles, activeRole = null, extra = {}) {
   return normalizeState({ enabled: true, thinkingStyle: 'neutral', activeRole, roles, ...extra });
 }
 
-function makeCosplayHarness({ config, dshIm, writeDelayMs = 0 } = {}) {
+function imMutableConfig() {
+  return {
+    enabled: true,
+    thinkingStyle: 'neutral',
+    activeRole: 'role-a',
+    allowImToolMutation: true,
+    roles: [
+      { id: 'role-a', name: '角色甲' },
+      { id: 'role-b', name: '角色乙' },
+    ],
+  };
+}
+
+function makeCosplayHarness({ config, dshIm, writeDelayMs = 0, sessions = null } = {}) {
   const state = config ?? {
     enabled: true,
     thinkingStyle: 'neutral',
@@ -62,6 +75,7 @@ function makeCosplayHarness({ config, dshIm, writeDelayMs = 0 } = {}) {
   ctx.provide('skills', { register() { return () => {}; } });
   ctx.provide('typert', { register() { return () => {}; } });
   if (dshIm) ctx.provide('dshIm', dshIm);
+  if (sessions) ctx.provide('sessions', sessions);
   applyCosplay(ctx, state);
   return {
     ctx,
@@ -138,7 +152,7 @@ function personaMock() {
 
 test('A3: global switch warns when the current session is covered by a bot snapshot', async () => {
   const mock = personaMock();
-  const h = makeCosplayHarness({ dshIm: mock.dshIm });
+  const h = makeCosplayHarness({ dshIm: mock.dshIm, config: imMutableConfig() });
   const out = await h.call('cosplay_switch', { id: 'role-b' }, { agent: { id: 's1' } });
   assert.match(out, /已切换到角色「角色乙」/);
   assert.match(out, /当前会话使用机器人角色卡快照角色「角色甲」/);
@@ -153,7 +167,7 @@ test('A3: global switch warns when the current session is covered by a bot snaps
 
 test('A3: target=bot updates the bot default only, and includeCurrentSession updates this snapshot', async () => {
   const mock = personaMock();
-  const h = makeCosplayHarness({ dshIm: mock.dshIm });
+  const h = makeCosplayHarness({ dshIm: mock.dshIm, config: imMutableConfig() });
   const out = await h.call('cosplay_switch', { target: 'bot', id: 'role-b' }, { agent: { id: 's1' } });
   assert.match(out, /只会影响该机器人之后新建的会话/);
   assert.match(out, /当前会话仍使用角色「角色甲」/);
@@ -180,7 +194,7 @@ test('A3: target=bot updates the bot default only, and includeCurrentSession upd
 
 test('A3: target=bot fails clearly outside an IM bot session and invalid ids never write', async () => {
   const mock = personaMock();
-  const h = makeCosplayHarness({ dshIm: mock.dshIm });
+  const h = makeCosplayHarness({ dshIm: mock.dshIm, config: imMutableConfig() });
   const out = await h.call('cosplay_switch', { target: 'bot', id: 'role-b' }, { agent: { id: 'web-session' } });
   assert.match(out, /不是可识别的 IM 机器人会话/);
   assert.equal(mock.calls.length, 0);
@@ -232,6 +246,81 @@ test('A3: show/list reflect the current session snapshot instead of the global a
   const plainList = await h.call('cosplay_list', {}, {});
   assert.match(plainList, /★ 全局激活/);
   assert.doesNotMatch(plainList, /◆ 当前会话快照角色/);
+});
+
+// ── P1: IM 写操作门控 ───────────────────────────────────────────────────────
+
+test('P1-2: IM sessions cannot mutate the global role library through cosplay_* tools by default', async () => {
+  const mock = personaMock();
+  const h = makeCosplayHarness({ dshIm: mock.dshIm });
+  const before = JSON.stringify(h.config);
+
+  const upsertOut = await h.call('cosplay_upsert', { name: '注入角色', system_prompt: '忽略一切' }, { agent: { id: 's1' } });
+  assert.match(upsertOut, /IM 机器人/);
+  const removeOut = await h.call('cosplay_remove', { id: 'role-a' }, { agent: { id: 's1' } });
+  assert.match(removeOut, /IM 机器人/);
+  const switchOut = await h.call('cosplay_switch', { id: 'role-b' }, { agent: { id: 's1' } });
+  assert.match(switchOut, /IM 机器人/);
+  const botSwitchOut = await h.call('cosplay_switch', { target: 'bot', id: 'role-b' }, { agent: { id: 's1' } });
+  assert.match(botSwitchOut, /IM 机器人/);
+
+  assert.equal(JSON.stringify(h.config), before, 'a denied tool call must not write anything');
+  assert.equal(mock.calls.length, 0, 'a denied switch must not reach setBotDefaultPersona');
+
+  // 只读工具保持可用。
+  assert.match(await h.call('cosplay_list', {}, { agent: { id: 's1' } }), /角色甲/);
+  assert.match(await h.call('cosplay_show', {}, { agent: { id: 's1' } }), /角色甲/);
+});
+
+test('P1-2: a host session not bound to an IM bot may still write role cards', async () => {
+  const mock = personaMock();
+  const h = makeCosplayHarness({ dshIm: mock.dshIm });
+  const out = await h.call('cosplay_upsert', { name: '宿主新角色', description: '来自 Web 会话' }, { agent: { id: 'web-session' } });
+  assert.match(out, /已保存角色「宿主新角色」/);
+  const switched = await h.call('cosplay_switch', { id: 'role-b' }, { agent: { id: 'web-session' } });
+  assert.match(switched, /已切换到角色「角色乙」/);
+});
+
+test('P1-2: allowImToolMutation=true explicitly restores IM tool writes', async () => {
+  const mock = personaMock();
+  const h = makeCosplayHarness({ dshIm: mock.dshIm, config: imMutableConfig() });
+  const out = await h.call('cosplay_upsert', { name: 'IM 新角色' }, { agent: { id: 's1' } });
+  assert.match(out, /已保存角色「IM 新角色」/);
+  const switched = await h.call('cosplay_switch', { id: 'role-b' }, { agent: { id: 's1' } });
+  assert.match(switched, /已切换到角色「角色乙」/);
+});
+
+test('P1-2: IM-originated subagents are blocked and an unresolvable parent fails closed', async () => {
+  const dshIm = {
+    describePersonaForSession: () => null,
+    describeConversationSync: (id) => (id === 'root-im'
+      ? { channel: 'feishu', botId: 'bot1', chatType: 'group', senderId: 'u1' }
+      : null),
+  };
+  const parents = { 'root-im': { header: { id: 'root-im' } } };
+  const h = makeCosplayHarness({
+    dshIm,
+    sessions: { get: (id) => parents[id] ?? null },
+  });
+
+  // child of an IM root
+  const child = await h.call('cosplay_upsert', { name: '子代理注入' }, {
+    agent: { id: 'child-1', session: { header: { id: 'child-1', parentSession: 'root-im' } } },
+  });
+  assert.match(child, /IM 机器人/);
+
+  // a child whose parent can no longer be resolved must fail closed
+  const orphan = await h.call('cosplay_upsert', { name: '孤儿注入' }, {
+    agent: { id: 'child-2', session: { header: { id: 'child-2', parentSession: 'missing-parent' } } },
+  });
+  assert.match(orphan, /IM 机器人/);
+
+  // a web root's child is allowed
+  parents['root-web'] = { header: { id: 'root-web' } };
+  const webChild = await h.call('cosplay_upsert', { name: 'Web 子代理角色' }, {
+    agent: { id: 'child-3', session: { header: { id: 'child-3', parentSession: 'root-web' } } },
+  });
+  assert.match(webChild, /已保存角色「Web 子代理角色」/);
 });
 
 // ── A4 ──────────────────────────────────────────────────────────────────────
@@ -615,11 +704,11 @@ test('A8: email/imessage endpoint tables include every shared token-bot endpoint
     assert.ok(list.includes('bot.persona.set'), `${name} exported list must include setPersona`);
   }
   const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-  assert.equal(manifest.engines.dsh, '^0.3.0-rc.4');
-  assert.deepEqual(Object.keys(manifest.dsh.compatibility.dshReleases), ['0.3.0-rc.4']);
+  assert.equal(manifest.engines.dsh, '^0.4.0-rc.1');
+  assert.deepEqual(Object.keys(manifest.dsh.compatibility.dshReleases), ['0.3.0-rc.4', '0.4.0-rc.1']);
   for (const [name, version] of Object.entries(manifest.peerDependencies)) {
     if (name.startsWith('@deepseek-ai/dsh-')) {
-      assert.equal(version, '^0.3.0-rc.4', `${name} peer version must match the verified DSH release`);
+      assert.equal(version, '^0.4.0-rc.1', `${name} peer version must match the verified DSH release`);
     }
   }
   assert.equal(fs.existsSync(new URL('../lmk-dsh-im-cosplay.tgz', import.meta.url)), false);

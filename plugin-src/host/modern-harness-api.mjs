@@ -397,7 +397,11 @@ class ModernHarnessApi {
         };
       }
     }
-    const page = await this.#invoke('session', 'page', {
+    // The paged history read is session/events; the legacy session/page Remote
+    // endpoint was removed by the host (0.3.0-rc.4 upgrade guide,
+    // session-history-events). Calling 'page' fails immediately with
+    // gateway/invocation-unavailable, which surfaces as INTERNAL_UNKNOWN.
+    const page = await this.#invoke('session', 'events', {
       request: {
         address: { kind: 'session', sessionId },
         throughSeq: cursor,
@@ -466,7 +470,9 @@ class ModernHarnessApi {
   }
 
   #modelCatalog(signal) {
-    return this.#invoke('session', 'modelCatalog', {}, signal);
+    // DSH 0.3 exposes the model catalog through the settings controller's
+    // modelController service (namespace "models"), not a session method.
+    return this.#invoke('models', 'catalog', {}, signal);
   }
 
   async #sessionPermissions(sessionId, signal) {

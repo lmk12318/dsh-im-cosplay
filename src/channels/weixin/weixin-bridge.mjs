@@ -8,6 +8,7 @@ import {
   extractWeixinReplyReference,
   extractWeixinText,
   splitWeixinText,
+  stripThinkBlocks,
   weixinMessageId,
   weixinMessageTimestampMs,
 } from './weixin-api.mjs';
@@ -47,7 +48,6 @@ import {
 } from '../shared/session-nav-command.mjs';
 import { createConversationSession, isNewCommand, newCommandTitle } from '../shared/new-command.mjs';
 import {
-  captureContextEnhancement,
   captureContextEnhancementSource,
   enhanceContextContent,
   withSentAt,
@@ -81,7 +81,7 @@ import {
   setLastMessageFailure,
 } from '../shared/message-failure.mjs';
 import {
-  COMMAND_PERMISSION_DENIED_MESSAGE,
+  accessDeniedNotice,
   evaluateInboundAccess,
 } from '../shared/inbound-access.mjs';
 import { t } from '../shared/i18n.mjs';
@@ -196,6 +196,42 @@ export function weixinSendError(error, details) {
   if (providerCode !== '-') wrapped.providerCode = providerCode;
   wrapped[WEIXIN_SEND_DIAGNOSTIC] = diagnostic;
   return wrapped;
+}
+
+/**
+ * Visible text of one model reply. Only this model-reply path strips `<think>`
+ * blocks; command, help, error and interaction texts never do. Narration and
+ * the final answer are both kept.
+ */
+export function weixinVisibleReplyText(answer) {
+  return stripThinkBlocks(typeof answer === 'string' ? answer : '');
+}
+
+/** Visible text of one deferred model outcome, keeping its narration. */
+export function weixinDeferredReplyText(outcome) {
+  const visible = weixinVisibleReplyText(deferredOutcomeText(outcome));
+  return visible && visible.trim()
+    ? visible
+    : deferredOutcomeText({ ...outcome, text: '' });
+}
+
+/**
+ * Plan the text delivery for one model reply (narration plus final answer).
+ * - Visible text is sent after `<think>` stripping.
+ * - When only thinking remains and files/images exist, text is skipped so the
+ *   artifacts are still delivered (existing caption is kept for an empty answer).
+ * - When nothing visible remains and there are no artifacts, a short notice is
+ *   sent instead of silently succeeding with no message.
+ */
+export function weixinReplyDelivery(answer, { hasArtifacts = false } = {}) {
+  const raw = typeof answer === 'string' ? answer : '';
+  const visible = weixinVisibleReplyText(raw);
+  if (visible && visible.trim()) return { text: visible, sendText: true };
+  if (hasArtifacts) {
+    if (!raw.trim()) return { text: t('结果文件已生成。'), sendText: true };
+    return { text: '', sendText: false };
+  }
+  return { text: t('模型只返回了思考内容，没有可发送的最终答复。'), sendText: true };
 }
 
 export function weixinSendFailureOptions(error, { proactive = false } = {}) {
@@ -687,10 +723,11 @@ export class WeixinHarnessBridge {
     task = Promise.resolve().then(async () => {
       if (this.#state.hasSeen(messageId)) return;
       await this.#state.markSeen(messageId);
-      if (access.reason === 'command-not-allowed') {
+      const notice = accessDeniedNotice(access);
+      if (notice !== null) {
         this.#status.messagesReceived += 1;
         this.#status.lastMessageAt = new Date().toISOString();
-        await this.#send(sender, t(COMMAND_PERMISSION_DENIED_MESSAGE), contextToken, runId);
+        await this.#send(sender, notice, contextToken, runId);
         this.#status.messagesReplied += 1;
         this.#status.lastReplyAt = new Date().toISOString();
       } else {
@@ -711,7 +748,13 @@ export class WeixinHarnessBridge {
   }
 
   async #deliverDeferredOutcome(entry, outcome) {
-    await this.#send(entry.target.toUserId, deferredOutcomeText(outcome), undefined, undefined, { stopTyping: false });
+    await this.#send(
+      entry.target.toUserId,
+      weixinDeferredReplyText(outcome),
+      undefined,
+      undefined,
+      { stopTyping: false },
+    );
     return true;
   }
 
@@ -978,19 +1021,21 @@ export class WeixinHarnessBridge {
           this.#approvals.closeRoute(key),
         ]);
       }
-      const answerText = typeof answer === 'string' && answer.trim()
-        ? answer
-        : artifacts.length > 0 ? t('结果文件已生成。') : answer;
+      const replyDelivery = weixinReplyDelivery(answer, {
+        hasArtifacts: artifacts.length > 0,
+      });
       let textDeliveryError = null;
       let textReceipt = null;
-      try {
-        textReceipt = createDeliveryReceipt({
-          deliveryId: messageId,
-          presentation: 'weixin-text',
-          providerMessageIds: await this.#send(sender, answerText, contextToken, runId),
-        });
-      } catch (error) {
-        textDeliveryError = channelDeliveryFailure(error);
+      if (replyDelivery.sendText) {
+        try {
+          textReceipt = createDeliveryReceipt({
+            deliveryId: messageId,
+            presentation: 'weixin-text',
+            providerMessageIds: await this.#send(sender, replyDelivery.text, contextToken, runId),
+          });
+        } catch (error) {
+          textDeliveryError = channelDeliveryFailure(error);
+        }
       }
       const delivery = await this.#deliverArtifacts(
         sender,

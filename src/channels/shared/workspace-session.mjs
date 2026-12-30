@@ -227,8 +227,8 @@ export async function askInWorkspaceSession({
       const replyContent = typeof harness?.currentReplyContent === 'function'
         ? harness.currentReplyContent()
         : null;
-      const finalAnswerOnly = replyContent !== null
-        && replyContentFinalAnswerOnly(replyContent);
+      const finalAnswerOnly = artifactOptions.finalAnswerOnly === true
+        || (replyContent !== null && replyContentFinalAnswerOnly(replyContent));
       if (replyContent !== null) artifactOptions.replyContent = replyContent;
       if (finalAnswerOnly) artifactOptions.finalAnswerOnly = true;
       // The guidance the channel's captured settings applied, carried out of

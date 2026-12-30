@@ -26,7 +26,6 @@ import {
   replyEventIdOf,
 } from './matrix-normalize.mjs';
 import {
-  DEFAULT_ROOM_HISTORY_LIMIT,
   formatRoomContextBlock,
   roomContextDayStartTs,
 } from './matrix-room-history.mjs';

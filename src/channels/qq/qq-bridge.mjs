@@ -75,7 +75,7 @@ import {
   setLastMessageFailure,
 } from '../shared/message-failure.mjs';
 import {
-  COMMAND_PERMISSION_DENIED_MESSAGE,
+  accessDeniedNotice,
   evaluateInboundAccess,
 } from '../shared/inbound-access.mjs';
 import { ApiError } from '@tencent-connect/qqbot-nodejs';
@@ -1179,10 +1179,11 @@ export class QqHarnessBridge {
     task = Promise.resolve().then(async () => {
       if (this.#state.hasSeen(messageId)) return;
       await this.#state.markSeen(messageId);
-      if (access.reason === 'command-not-allowed') {
+      const notice = accessDeniedNotice(access);
+      if (notice !== null) {
         this.#status.messagesReceived += 1;
         this.#status.lastMessageAt = new Date().toISOString();
-        await this.#bot.sendText(message.replyTarget, t(COMMAND_PERMISSION_DENIED_MESSAGE));
+        await this.#bot.sendText(message.replyTarget, notice);
         this.#status.messagesReplied += 1;
         this.#status.lastReplyAt = new Date().toISOString();
       } else {

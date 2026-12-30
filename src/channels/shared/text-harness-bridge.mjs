@@ -5,7 +5,7 @@ import { createDeferredDeliveryCoordinator, deferredOutcomeText } from './deferr
 import { t } from './i18n.mjs';
 import { availableCommandCatalog, commandHelpLines, SHARED_COMMAND_CATALOG } from './command-catalog.mjs';
 import {
-  COMMAND_PERMISSION_DENIED_MESSAGE,
+  accessDeniedNotice,
   evaluateInboundAccess,
 } from './inbound-access.mjs';
 import {
@@ -364,15 +364,14 @@ export class TextHarnessBridge {
         this.#status.messagesRejected += 1;
         this.#status.lastRejectedAt = new Date().toISOString();
         // Mark policy denials so a webhook replay cannot repeat local work or
-        // a command-permission notice.
+        // a permission notice.
         this.#acceptedMessageIds.set(messageId, null);
+        const notice = accessDeniedNotice(decision);
         return this.#finishLocalMessage(
           normalized,
           messageId,
-          decision.reason === 'command-not-allowed'
-            ? t(COMMAND_PERMISSION_DENIED_MESSAGE)
-            : null,
-          { recordReceived: decision.reason === 'command-not-allowed' },
+          notice,
+          { recordReceived: notice !== null },
         );
       }
     }
@@ -2224,16 +2223,18 @@ export class TextHarnessBridge {
       return notice(expired);
     }
     const kind = callback.kind === 'group' ? 'group' : 'direct';
-    // The card is a command surface: the same command-permission gate as typing
-    // the command applies to a press, otherwise a keyboard could bypass it.
+    const path = entry.listing?.paths?.[press.index];
+    if (typeof path !== 'string') return notice(expired);
+    // Treat a card selection like /workspace <path>, including its privileged
+    // sender check; otherwise the keyboard could bypass the path restriction.
     const decision = evaluateInboundAccess(this.#accessPolicy, {
       conversationType: kind,
       senderIds: [cleanText(callback.senderId)].filter(Boolean),
+      text: `/workspace ${path}`,
       isCommand: true,
     });
-    if (!decision.allowed) return notice(t(COMMAND_PERMISSION_DENIED_MESSAGE));
-    const path = entry.listing?.paths?.[press.index];
-    if (typeof path !== 'string') return notice(expired);
+    const denial = accessDeniedNotice(decision);
+    if (denial !== null) return notice(denial);
     // Claim synchronously, before the first await: a second press arriving
     // while the switch is in flight must not switch a second time.
     if (entry.submitting) return notice(t('正在切换工作区，请稍候。'));

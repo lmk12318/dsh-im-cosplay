@@ -1,4 +1,5 @@
 import { createDeliveryRpcHandler, DELIVERY_ENDPOINTS } from './delivery-rpc.mjs';
+import { isLoopbackNodeRequest, resolveRpcAuthority } from './rpc-authority.mjs';
 
 export const DELIVERY_HTTP_PATH = '/api/dsh-im/delivery/messages';
 
@@ -65,9 +66,19 @@ async function readJsonBody(request) {
   }
 }
 
-export function createDeliveryHttpHandler(service) {
+export function createDeliveryHttpHandler(service, { authority } = {}) {
   const dispatch = createDeliveryRpcHandler(service);
+  const policy = resolveRpcAuthority(authority);
   return async (request, response) => {
+    // The documented unauthenticated curl endpoint is allowed under trusted-host;
+    // when the operator explicitly pins loopback, enforce it here too so the
+    // raw WebServer route cannot be reached from the LAN.
+    if (policy === 'loopback' && !isLoopbackNodeRequest(request)) {
+      json(response, 403, {
+        error: { code: 'forbidden', message: 'forbidden', details: {} },
+      });
+      return;
+    }
     if (request.method !== 'POST') {
       json(response, 405, {
         error: { code: 'method-not-allowed', message: 'method-not-allowed', details: {} },
@@ -115,7 +126,7 @@ export function createDeliveryHttpHandler(service) {
   };
 }
 
-export function installDeliveryHttp(ctx, service) {
+export function installDeliveryHttp(ctx, service, { authority } = {}) {
   if (!ctx?.webServer || typeof ctx.webServer.register !== 'function'
     || typeof ctx.effect !== 'function') {
     throw new TypeError('DSH Host WebServer is required');
@@ -123,7 +134,7 @@ export function installDeliveryHttp(ctx, service) {
   const route = {
     kind: 'exact',
     path: DELIVERY_HTTP_PATH,
-    handler: createDeliveryHttpHandler(service),
+    handler: createDeliveryHttpHandler(service, { authority }),
   };
   return ctx.effect(
     () => ctx.webServer.register(route),

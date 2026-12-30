@@ -165,7 +165,7 @@ curl --request POST \
 
 接口路径固定为 `POST /api/dsh-im/delivery/messages`，复用当前 DSH Host 的 WebServer，不会另开端口。示例中的 `3080` 是 Web profile 的默认端口；实际地址以 Host 启动时显示的地址为准。
 
-当前 HTTP 接口不包含鉴权，也不提供 CORS。只应在本机或可信网络中使用，不要直接暴露到公网。
+当前 HTTP 接口在默认 `rpcAuthority: trusted-host` 下不包含鉴权，也不提供 CORS。只应在本机或可信网络中使用，不要直接暴露到公网。若在插件配置中把 `rpcAuthority` 设为 `loopback`，该接口会同时要求 Host/Origin 为本机回环地址，拒绝局域网来源（HTTP 403）。
 
 ## 在同一 Host 的插件中发送
 

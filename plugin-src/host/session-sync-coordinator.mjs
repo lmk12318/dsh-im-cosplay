@@ -11,6 +11,7 @@ import {
 } from '../../src/channels/shared/delivery-sync-settings.mjs';
 import { getDeliverySyncSettingsStore } from '../../src/channels/shared/delivery-sync-settings-store.mjs';
 import { deliverSessionSyncMirror } from '../../src/channels/shared/session-sync-registry.mjs';
+import { stripThinkBlocks } from '../../src/channels/shared/think-blocks.mjs';
 import { rootScope } from './root-scope.mjs';
 
 /**
@@ -27,6 +28,11 @@ import { rootScope } from './root-scope.mjs';
  *   meaningful origin at all is delivered as a service turn.
  */
 export const TURN_INPUT_ORIGINS = Object.freeze({ im: 'im', web: 'web', internal: 'internal' });
+
+/** Model-only text shown in a mirrored session answer. Approval/question text does not pass here. */
+export function sessionSyncModelText(text) {
+  return stripThinkBlocks(typeof text === 'string' ? text : '');
+}
 
 /** Origins that may own a turn; `internal` is a fact about one message, not the turn. */
 const MEANINGFUL_ORIGINS = new Set([TURN_INPUT_ORIGINS.im, TURN_INPUT_ORIGINS.web]);
@@ -265,7 +271,7 @@ export function createSessionSyncCoordinator({
     // An answer the reader cannot connect to their own input is worse than no
     // answer at all: a turn whose input mirror failed stays silent.
     if (state.echoFailed) return;
-    const text = state.assistant.text;
+    const text = sessionSyncModelText(state.assistant.text);
     if (!text) return;
     // The card carries the answer itself, so it gets the text without the icon
     // label that marks a delivered message.

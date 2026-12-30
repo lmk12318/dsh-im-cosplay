@@ -165,7 +165,7 @@ The body accepts the required `botId`, `targetId`, and `text` fields, plus optio
 
 The fixed endpoint is `POST /api/dsh-im/delivery/messages`. It reuses the current DSH Host WebServer and does not open another port. Port `3080` is the default for the Web profile; use the address printed by the running Host when it differs.
 
-The HTTP endpoint currently has no authentication and does not provide CORS. Use it only on the local machine or a trusted network; never expose it directly to the public internet.
+Under the default `rpcAuthority: trusted-host`, the HTTP endpoint has no authentication and does not provide CORS. Use it only on the local machine or a trusted network; never expose it directly to the public internet. Setting `rpcAuthority: loopback` in the plugin config additionally requires a loopback Host/Origin on this endpoint and refuses LAN requests with HTTP 403.
 
 ## Send from a plugin in the same Host
 

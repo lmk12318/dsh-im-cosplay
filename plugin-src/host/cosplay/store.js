@@ -68,6 +68,9 @@ const TEXT_LIMITS = { name: 128, emoji: 16 }
 const DEFAULT_TEXT_LIMIT = 50000
 const TAG_LIMIT = 64
 const TAG_LENGTH_LIMIT = 100
+/** Bound the persisted role table: every write rewrites the whole settings patch. */
+export const MAX_ROLES = 200
+const MAX_TOTAL_ROLE_TEXT = 2_000_000
 
 /** Normalize tags from an array or a comma separated string; undefined keeps existing value. */
 export function normalizeTags(value) {
@@ -149,9 +152,14 @@ export function nextId(state, name) {
   if (!base || !PERSONA_ID.test(base)) base = 'role'
   if (!state.roles.some((r) => r.id === base)) return base
   const stamp = Date.now().toString(36)
-  const rand = Math.floor(Math.random() * 1296).toString(36)
-  const suffix = `-${stamp}${rand}`
-  return `${base.slice(0, 128 - suffix.length)}${suffix}`
+  const taken = new Set(state.roles.map((r) => r.id))
+  for (let attempts = 0; attempts < 32; attempts++) {
+    const rand = Math.floor(Math.random() * 1296).toString(36)
+    const suffix = `-${stamp}${rand}`
+    const candidate = `${base.slice(0, 128 - suffix.length)}${suffix}`
+    if (!taken.has(candidate)) return candidate
+  }
+  throw new Error('无法生成唯一角色 id，请重试或指定 id')
 }
 
 /** 创建或更新一个角色（按 id；无 id 时按 name 生成）。不改变当前激活角色。 */
@@ -170,6 +178,18 @@ export function upsertRole(state, card) {
   }
   const { id: _id, ...fields } = clean
   const exists = state.roles.some((r) => r.id === id)
+  if (!exists && state.roles.length >= MAX_ROLES) {
+    throw new Error(`角色库最多容纳 ${MAX_ROLES} 个角色`)
+  }
+  const totalText = (role) => TEXT_FIELDS.reduce((sum, field) => (
+    sum + (typeof role[field] === 'string' ? role[field].length : 0)
+  ), 0)
+  const projected = exists
+    ? state.roles.reduce((sum, role) => sum + (role.id === id ? totalText(clean) : totalText(role)), 0)
+    : state.roles.reduce((sum, role) => sum + totalText(role), 0) + totalText(clean)
+  if (projected > MAX_TOTAL_ROLE_TEXT) {
+    throw new Error('角色库总字数已达上限，请精简或删除已有角色')
+  }
   const next = exists
     ? { ...state, roles: state.roles.map((r) => (r.id === id ? { ...r, ...fields, id, name } : r)) }
     : { ...state, roles: [...state.roles, { ...fields, id, name }] }

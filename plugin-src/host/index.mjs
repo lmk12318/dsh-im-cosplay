@@ -150,9 +150,16 @@ export function createImHostPlugin(internals = {}) {
       }
       /** Sessions already reported, so the log stays one line per session. */
       const describedSessions = new Set();
+      const MAX_DESCRIBED_SESSIONS = 2000;
       const describeConversationLogged = async (sessionId) => {
         const described = await deliveryService.describeConversation(sessionId);
         if (described && !describedSessions.has(sessionId)) {
+          // One log line per session, with a bounded high-water mark so a
+          // long-running Host does not retain every session id forever.
+          if (describedSessions.size >= MAX_DESCRIBED_SESSIONS) {
+            const oldest = describedSessions.values().next().value;
+            if (oldest !== undefined) describedSessions.delete(oldest);
+          }
           describedSessions.add(sessionId);
           const log = typeof ctx?.logger === 'function' ? ctx.logger(name) : (ctx?.logger ?? console);
           try {
@@ -231,13 +238,13 @@ export function createImHostPlugin(internals = {}) {
           activate,
         );
         ctx.inject(['webServer'], (httpCtx) => {
-          startDeliveryHttp(httpCtx, deliveryService);
+          startDeliveryHttp(httpCtx, deliveryService, { authority: config.rpcAuthority });
         });
         return;
       }
       await activate(ctx);
       if (ctx?.webServer?.register && typeof ctx?.effect === 'function') {
-        startDeliveryHttp(ctx, deliveryService);
+        startDeliveryHttp(ctx, deliveryService, { authority: config.rpcAuthority });
       }
     },
   });

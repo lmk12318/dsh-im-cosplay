@@ -10,6 +10,20 @@ import { isResetCommand } from './reset-command.mjs';
 import { isWorkspaceCommand } from './workspace-command.mjs';
 
 const SIMPLE_TEXT_COMMANDS = new Set(['/help', '/status', '/new']);
+// Any switch argument resolves against the Host's full workspace catalog —
+// whether given as an absolute path (`/workspace /etc`) or a list index
+// (`/workspace 2`). Bare listing and `/conv clear` stay ordinary commands.
+const WORKSPACE_SWITCH_COMMAND = /^\/(?:workspace|ws|conv|conversation|thread)\s+(?!clear(?:\s|$)|--default(?:\s|$))\S/i;
+
+/** True when the text switches the bot or conversation workspace. */
+export function isWorkspaceSwitchCommand(text) {
+  if (typeof text !== 'string') return false;
+  return WORKSPACE_SWITCH_COMMAND.test(text.trim());
+}
+
+/** Backwards-compatible alias for the absolute-path subset check. */
+export const isWorkspacePathCommand = isWorkspaceSwitchCommand;
+
 
 /**
  * Match only commands that the shared bridges already execute locally.

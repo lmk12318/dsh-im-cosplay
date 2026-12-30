@@ -5,13 +5,10 @@ import { WORKSPACE_SESSION_STALE } from './workspace-session.mjs';
 import { safeCodeFence } from './markdown-chunks.mjs';
 import { normalizeSessionTitle } from './session-title.mjs';
 import {
-  navigateSessionRing,
-  renameSessionRingEntry,
   sessionRingBackTarget,
   sessionRingEntryByNumber,
   sessionRingEntryBySessionId,
   sessionRingForwardTarget,
-  stepSessionRingTo,
 } from './session-ring.mjs';
 
 const SESSION_NAV_COMMAND = /^\/(?:ls|list|go|prev|next|drop|title|tail|peek|fork)(?=$|\s)/iu;
